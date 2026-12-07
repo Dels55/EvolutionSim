@@ -6,7 +6,7 @@ uniform vec2 uScreen; uniform vec2 uCam; uniform float uZoom;
 out vec4 vCol; out vec2 vLP; out float uZ;
 void main() {
     vCol = aCol; vLP = aPos; uZ = uZoom;
-    vec2 p = (aPos * aGeom.z + aGeom.xy - uCam) * uZoom;
+    vec2 p = (aPos * vec2(aGeom.z, aGeom.z) + aGeom.xy - uCam) * uZoom;
     gl_Position = vec4(p/uScreen * 2.0, 0.0, 1.0);
 })";
 
@@ -17,11 +17,9 @@ uniform int uBloom; out vec4 fCol;
 void main() {
     float d = length(vLP); if(d > 1.0) discard;
     vec3 c = vCol.rgb;
-    if(uZ > 0.8) { // LOD 2: Ядро
-        if(length(vLP - vec2(0.2)) < 0.25) c *= 0.5;
-        if(uZ > 2.0) { // LOD 3: Текстура
-            c += sin(vLP.x*20.0)*0.05;
-        }
+    if(uZ > 1.0) { // LOD 2: Органеллы
+        if(length(vLP - vec2(0.2, 0.2)) < 0.25) c *= 0.4;
+        if(uZ > 2.5) c += sin(vLP.x*30.0)*0.03; // LOD 3
     }
     float alpha = smoothstep(1.0, 0.95, d);
     float g = (uBloom > 0) ? pow(1.0-d, 3.0)*0.5 : 0.0;
@@ -42,13 +40,18 @@ void main() {
 static const char* PART_FS = R"(#version 300 es
 precision mediump float;
 in vec3 vC; out vec4 fCol;
-void main() { if(length(gl_PointCoord-0.5)>0.5) discard; fCol = vec4(vC, 0.5); })";
+void main() { if(length(gl_PointCoord-0.5)>0.5) discard; fCol = vec4(vC, 0.4); })";
 
 RendererGL::RendererGL() {}
 GLuint RendererGL::buildProgram(const char* vsS, const char* fsS) {
-    auto c = [](GLenum t, const char* s) { GLuint sh = glCreateShader(t); glShaderSource(sh,1,&s,0); glCompileShader(sh); return sh; };
+    auto c = [](GLenum t, const char* s) { 
+        GLuint sh = glCreateShader(t); glShaderSource(sh,1,&s,0); glCompileShader(sh); 
+        return sh; 
+    };
     GLuint v = c(GL_VERTEX_SHADER, vsS), f = c(GL_FRAGMENT_SHADER, fsS), p = glCreateProgram();
-    glAttachShader(p,v); glAttachShader(p,f); glLinkProgram(p); return p;
+    glAttachShader(p,v); glAttachShader(p,f); glLinkProgram(p); 
+    glDeleteShader(v); glDeleteShader(f);
+    return p;
 }
 
 void RendererGL::onSurfaceCreated() {
@@ -70,16 +73,16 @@ void RendererGL::onSurfaceCreated() {
 
 void RendererGL::onSurfaceChanged(int w, int h) { m_w=w; m_h=h; glViewport(0,0,w,h); }
 
-void RendererGL::render(const SimulationWorld& world, bool vis, float zoom, float cx, float cy, int qPart, int qBloom) {
-    glClearColor(0.01f, 0.02f, 0.05f, 1.0f); glClear(GL_COLOR_BUFFER_BIT);
+void RendererGL::render(const SimulationWorld& world, bool vis, float zoom, float cx, float cy, int qP, int qB) {
+    glClearColor(0.01f, 0.02f, 0.04f, 1.0f); glClear(GL_COLOR_BUFFER_BIT);
     if(!vis) return;
-    if(zoom > 0.6f && qPart > 0) {
+    if(zoom > 0.7f && qP > 0) {
         m_partBuf.clear();
-        const auto& grid = world.getGrid();
-        for(int i=0; i<grid.organics.size(); i++) {
-            if(grid.organics[i] > 0.1f) {
-                m_partBuf.push_back((i%grid.cols)*grid.cellSize); m_partBuf.push_back((i/grid.cols)*grid.cellSize);
-                m_partBuf.push_back(0.0f); m_partBuf.push_back(3.0f + (i%3));
+        const auto& g = world.getGrid();
+        for(int i=0; i<g.organics.size(); i++) {
+            if(g.organics[i] > 0.05f) {
+                m_partBuf.push_back((i%g.cols)*g.cellSize); m_partBuf.push_back((i/g.cols)*g.cellSize);
+                m_partBuf.push_back(0.0f); m_partBuf.push_back(4.0f);
             }
         }
         glUseProgram(m_partProg);
@@ -105,7 +108,7 @@ void RendererGL::render(const SimulationWorld& world, bool vis, float zoom, floa
     glUniform2f(glGetUniformLocation(m_cellProg, "uScreen"), m_w, m_h);
     glUniform2f(glGetUniformLocation(m_cellProg, "uCam"), cx, cy);
     glUniform1f(glGetUniformLocation(m_cellProg, "uZoom"), zoom);
-    glUniform1i(glGetUniformLocation(m_cellProg, "uBloom"), qBloom);
+    glUniform1i(glGetUniformLocation(m_cellProg, "uBloom"), qB);
     glBindVertexArray(m_cellVao);
     glBindBuffer(GL_ARRAY_BUFFER, m_instGeomVbo); glBufferSubData(GL_ARRAY_BUFFER,0,m_geomBuf.size()*4,m_geomBuf.data());
     glBindBuffer(GL_ARRAY_BUFFER, m_instColVbo); glBufferSubData(GL_ARRAY_BUFFER,0,m_colBuf.size()*4,m_colBuf.data());
