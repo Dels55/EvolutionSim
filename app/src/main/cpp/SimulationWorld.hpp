@@ -18,10 +18,11 @@ struct Cell {
     float radius = 12.0f;
     float mass = 1.0f;
     float invMass = 1.0f;
-    float hardness = 0.2f; // Влияет на урон и визуальный LOD
+    float hardness = 0.2f; 
     float r = 0.2f, g = 0.8f, b = 0.4f, a = 1.0f;
     float amoebaPhase = 0.0f;
     float scaleX = 1.0f, scaleY = 1.0f;
+    float organics = 10.0f;
 };
 
 struct BoneConstraint {
@@ -45,16 +46,16 @@ struct WorldConfig {
 };
 
 struct SubstanceGrid {
-    int32_t cols, rows;
-    float cellSize;
-    std::vector<float> organics; // Для отрисовки взвеси (частиц)
+    int32_t cols = 0, rows = 0;
+    float cellSize = 25.0f;
+    std::vector<float> organics;
     void resize(int32_t c, int32_t r, float s) {
         cols = c; rows = r; cellSize = s;
         organics.assign((size_t)c * r, 0.1f);
     }
     inline int32_t idx(float x, float y) const {
-        int cx = std::max(0, std::min(cols - 1, (int)(x / cellSize)));
-        int cy = std::max(0, std::min(rows - 1, (int)(y / cellSize)));
+        int cx = std::clamp((int)(x / cellSize), 0, cols - 1);
+        int cy = std::clamp((int)(y / cellSize), 0, rows - 1);
         return cy * cols + cx;
     }
 };
@@ -64,21 +65,15 @@ public:
     SimulationWorld();
     void init(const WorldConfig& config);
     void update(float dt);
-    
     const Cell* getCells() const { return m_cells; }
     const BoneConstraint* getBones() const { return m_bones; }
     const SubstanceGrid& getGrid() const { return m_grid; }
-    
     int32_t spawnCell(float x, float y, float r, float h, float vr, float vg, float vb, int32_t orgId);
-    int32_t spawnBone(int32_t a, int32_t b, BoneType type, float stiffness);
     void destroyCell(int32_t idx);
-    void spawnCollisionTest();
-
 private:
     WorldConfig m_config;
     SubstanceGrid m_grid;
     Cell m_cells[MAX_CELLS];
     BoneConstraint m_bones[MAX_BONES];
-    int32_t m_activeCells = 0;
-    int32_t m_activeBones = 0;
+    int32_t m_cellCount = 0;
 };
