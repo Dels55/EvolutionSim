@@ -1,7 +1,6 @@
 package com.evolution.sim
 import android.opengl.GLSurfaceView
 import android.os.Bundle
-import android.view.*
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.*
@@ -19,11 +18,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             var isRunning by remember { mutableStateOf(false) }
             if (!isRunning) {
-                Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-                    Button({ 
+                Box(Modifier.fillMaxSize().background(Color.Black), Alignment.Center) {
+                    Button({
                         NativeBridge.initSimulation(3000f, 2000f, 25f, 64, 3, 3, 0, true, true, 1f, 0.3f, 270f)
-                        isRunning = true 
-                    }) { Text("Запустить симуляцию Stage 4") }
+                        isRunning = true
+                    }) { Text("Запустить Stage 4") }
                 }
             } else {
                 SimUI { isRunning = false }
@@ -37,7 +36,6 @@ fun SimUI(onBack: () -> Unit) {
     val zoom = remember { mutableStateOf(1f) }
     var qP by remember { mutableStateOf(2f) }
     var qB by remember { mutableStateOf(2f) }
-    
     Box(Modifier.fillMaxSize()) {
         AndroidView(factory = { ctx ->
             GLSurfaceView(ctx).apply {
@@ -52,14 +50,9 @@ fun SimUI(onBack: () -> Unit) {
                 })
             }
         }, Modifier.fillMaxSize())
-        
         Column(Modifier.align(Alignment.TopEnd).width(200.dp).background(Color(0x88000000)).padding(8.dp)) {
-            Text("Зум: ${String.format("%.1f", zoom.value)}", Color.White)
-            Slider(zoom.value, {zoom.value=it}, valueRange=0.2f..5f)
-            Text("Частицы: ${qP.toInt()}", Color.White)
-            Slider(qP, {qP=it}, valueRange=0f..2f, steps=1)
-            Text("Свечение: ${qB.toInt()}", Color.White)
-            Slider(qB, {qB=it}, valueRange=0f..2f, steps=1)
+            Text("Зум: ${zoom.value}", Color.White)
+            Slider(zoom.value, {zoom.value=it}, 0.2f..5f)
             Button(onBack, Modifier.fillMaxWidth()) { Text("В меню") }
         }
     }
