@@ -1,9 +1,9 @@
 package com.evolution.sim
 object NativeBridge {
     init { System.loadLibrary("evocore") }
-    external fun initSimulation(width: Float, height: Float, cellSize: Float, maxCellsPerOrg: Int, numPheromones: Int, numProteins: Int, mode: Int, enableProkaryotes: Boolean, enableViruses: Boolean, lightIntensity: Float, lightDiffusion: Float, lightAngle: Float)
+    external fun initSimulation(width: Float, height: Float, cellSize: Float, maxCellsPerOrg: Int, mode: Int, enableProkaryotes: Boolean, enableViruses: Boolean)
     external fun stepSimulation(dt: Float)
     external fun onSurfaceCreated()
     external fun onSurfaceChanged(w: Int, h: Int)
-    external fun drawFrame(visualMode: Boolean, zoom: Float, camX: Float, camY: Float, qP: Int, qB: Int)
+    external fun drawFrame(visualMode: Boolean, zoom: Float, camX: Float, camY: Float)
 }
