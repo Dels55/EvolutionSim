@@ -9,9 +9,7 @@ static std::unique_ptr<RendererGL> g_renderer;
 extern "C" {
 JNIEXPORT void JNICALL Java_com_evolution_sim_NativeBridge_initSimulation(
     JNIEnv* env, jobject thiz, jfloat width, jfloat height, jfloat cellSize, 
-    jint maxCellsPerOrg, jint numPheromones, jint numProteins, 
-    jint mode, jboolean enableProkaryotes, jboolean enableViruses, 
-    jfloat lightIntensity, jfloat lightDiffusion, jfloat lightAngle
+    jint maxCellsPerOrg, jint mode, jboolean enableProkaryotes, jboolean enableViruses
 ) {
     WorldConfig cfg; cfg.worldWidth=width; cfg.worldHeight=height; cfg.gridCellSize=cellSize;
     g_world = std::make_unique<SimulationWorld>(); g_world->init(cfg);
@@ -30,8 +28,8 @@ JNIEXPORT void JNICALL Java_com_evolution_sim_NativeBridge_onSurfaceChanged(JNIE
 }
 
 JNIEXPORT void JNICALL Java_com_evolution_sim_NativeBridge_drawFrame(
-    JNIEnv* env, jobject thiz, jboolean visualMode, jfloat zoom, jfloat camX, jfloat camY, jint qP, jint qB
+    JNIEnv* env, jobject thiz, jboolean visualMode, jfloat zoom, jfloat camX, jfloat camY
 ) {
-    if(g_renderer && g_world) g_renderer->render(*g_world, visualMode, zoom, camX, camY, qP, qB);
+    if(g_renderer && g_world) g_renderer->render(*g_world, visualMode, zoom, camX, camY);
 }
 }
