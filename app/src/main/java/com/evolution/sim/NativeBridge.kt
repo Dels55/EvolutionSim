@@ -9,6 +9,7 @@ object NativeBridge {
         width: Float,
         height: Float,
         cellSize: Float,
+        maxCellsPerOrg: Int,
         mode: Int,
         enableProkaryotes: Boolean,
         enableViruses: Boolean
