@@ -13,7 +13,7 @@ extern "C" {
 JNIEXPORT void JNICALL
 Java_com_evolution_sim_NativeBridge_initSimulation(
     JNIEnv* env, jobject /* this */,
-    jfloat width, jfloat height, jfloat cellSize,
+    jfloat width, jfloat height, jfloat cellSize, jint maxCellsPerOrg,
     jint mode, jboolean enableProkaryotes, jboolean enableViruses
 ) {
     std::lock_guard<std::mutex> lock(g_simMutex);
@@ -21,6 +21,7 @@ Java_com_evolution_sim_NativeBridge_initSimulation(
     config.worldWidth = width;
     config.worldHeight = height;
     config.gridCellSize = cellSize;
+    config.maxCellsPerOrganism = maxCellsPerOrg;
     config.mode = static_cast<WorldMode>(mode);
     config.enableProkaryotes = enableProkaryotes;
     config.enableViruses = enableViruses;
