@@ -2,6 +2,7 @@ package com.evolution.sim
 
 import android.opengl.GLSurfaceView
 import android.os.Bundle
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -27,8 +28,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 if (!isSimRunning) {
-                    StartConfigScreen(onStartSimulation = { w, h, step, mode, prok, vir ->
-                        NativeBridge.initSimulation(w, h, step, mode, prok, vir)
+                    StartConfigScreen(onStartSimulation = { w, h, step, maxCells, mode, prok, vir ->
+                        NativeBridge.initSimulation(w, h, step, maxCells, mode, prok, vir)
                         isSimRunning = true
                     })
                 } else {
@@ -41,11 +42,12 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun StartConfigScreen(
-    onStartSimulation: (width: Float, height: Float, step: Float, mode: Int, prok: Boolean, vir: Boolean) -> Unit
+    onStartSimulation: (width: Float, height: Float, step: Float, maxCells: Int, mode: Int, prok: Boolean, vir: Boolean) -> Unit
 ) {
-    var width by remember { mutableStateOf(2000f) }
+    var width by remember { mutableStateOf(3000f) }
     var height by remember { mutableStateOf(2000f) }
-    var step by remember { mutableStateOf(20f) }
+    var step by remember { mutableStateOf(25f) }
+    var maxCellsPerOrg by remember { mutableStateOf(64f) }
     var selectedMode by remember { mutableStateOf(0) }
     var enableProkaryotes by remember { mutableStateOf(true) }
     var enableViruses by remember { mutableStateOf(true) }
@@ -56,15 +58,27 @@ fun StartConfigScreen(
             .background(Color(0xFF10121A))
             .padding(24.dp)
             .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("Параметры нового мира", style = MaterialTheme.typography.headlineMedium, color = Color.White)
+        Text("Параметры мира и симуляции", style = MaterialTheme.typography.headlineMedium, color = Color.White)
 
-        Text("Размер карты: ${width.toInt()} x ${height.toInt()}", color = Color.LightGray)
-        Slider(value = width, onValueChange = { width = it; height = it }, valueRange = 500f..5000f, steps = 8)
+        Text("Размер карты (Ширина x Высота): ${width.toInt()} x ${height.toInt()}", color = Color.LightGray)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Ширина: ${width.toInt()}", color = Color.Gray)
+                Slider(value = width, onValueChange = { width = it }, valueRange = 1000f..6000f)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Высота: ${height.toInt()}", color = Color.Gray)
+                Slider(value = height, onValueChange = { height = it }, valueRange = 1000f..6000f)
+            }
+        }
 
         Text("Цена деления сетки веществ: ${step.toInt()} ед.", color = Color.LightGray)
         Slider(value = step, onValueChange = { step = it }, valueRange = 5f..50f)
+
+        Text("Макс. клеток в организме: ${maxCellsPerOrg.toInt()}", color = Color.LightGray)
+        Slider(value = maxCellsPerOrg, onValueChange = { maxCellsPerOrg = it }, valueRange = 1f..256f)
 
         Text("Режим мира:", color = Color.LightGray)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -93,10 +107,10 @@ fun StartConfigScreen(
             Text("Включить Вирусы / Фаги", color = Color.White)
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         Button(
-            onClick = { onStartSimulation(width, height, step, selectedMode, enableProkaryotes, enableViruses) },
+            onClick = { onStartSimulation(width, height, step, maxCellsPerOrg.toInt(), selectedMode, enableProkaryotes, enableViruses) },
             modifier = Modifier.fillMaxWidth().height(56.dp)
         ) {
             Text("Создать и запустить мир")
@@ -110,6 +124,13 @@ fun SimulationScreen(onBackToMenu: () -> Unit) {
     var targetTPS by remember { mutableStateOf(60f) }
     var timeScale by remember { mutableStateOf(1.0f) }
     var isLinkedTimeTPS by remember { mutableStateOf(true) }
+
+    var camX by remember { mutableStateOf(1500f) }
+    var camY by remember { mutableStateOf(1000f) }
+    var zoom by remember { mutableStateOf(1.0f) }
+
+    var lastTouchX by remember { mutableStateOf(0f) }
+    var lastTouchY by remember { mutableStateOf(0f) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
@@ -126,15 +147,34 @@ fun SimulationScreen(onBackToMenu: () -> Unit) {
                         override fun onDrawFrame(gl: GL10?) {
                             val dt = (1.0f / targetTPS) * timeScale
                             NativeBridge.stepSimulation(dt)
-                            NativeBridge.drawFrame(isVisualMode, 1.0f, 0f, 0f)
+                            NativeBridge.drawFrame(isVisualMode, zoom, camX, camY)
                         }
                     })
                     renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+
+                    setOnTouchListener { _, event ->
+                        when (event.action) {
+                            MotionEvent.ACTION_DOWN -> {
+                                lastTouchX = event.x
+                                lastTouchY = event.y
+                            }
+                            MotionEvent.ACTION_MOVE -> {
+                                val dx = event.x - lastTouchX
+                                val dy = event.y - lastTouchY
+                                camX -= dx / zoom
+                                camY += dy / zoom
+                                lastTouchX = event.x
+                                lastTouchY = event.y
+                            }
+                        }
+                        true
+                    }
                 }
             },
             modifier = Modifier.fillMaxSize()
         )
 
+        // Оверлей управления
         Column(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -159,6 +199,11 @@ fun SimulationScreen(onBackToMenu: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = isLinkedTimeTPS, onCheckedChange = { isLinkedTimeTPS = it })
                 Text("Связать Time/TPS", color = Color.White)
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Button(onClick = { zoom *= 1.25f }, modifier = Modifier.weight(1f)) { Text("+") }
+                Button(onClick = { zoom /= 1.25f }, modifier = Modifier.weight(1f)) { Text("-") }
             }
 
             Button(onClick = onBackToMenu, modifier = Modifier.fillMaxWidth()) {
