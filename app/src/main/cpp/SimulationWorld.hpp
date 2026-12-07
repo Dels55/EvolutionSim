@@ -13,9 +13,9 @@ enum class BoneType : int32_t { HARD = 0, SOFT = 1 };
 struct Cell {
     bool active = false;
     int32_t id = -1, organismId = -1;
-    float posX, posY, prevX, prevY, velX, velY;
+    float posX, posY, prevX, prevY;
     float radius = 12.0f, mass = 1.0f, invMass = 1.0f, hardness = 0.2f;
-    float organics = 10.0f, calcium = 1.0f, proteinMass = 2.0f;
+    float organics = 10.0f, calcium = 1.0f;
     float r = 0.2f, g = 0.8f, b = 0.4f, a = 1.0f;
     float amoebaPhase = 0.0f, scaleX = 1.0f, scaleY = 1.0f;
 };
@@ -37,11 +37,11 @@ struct WorldConfig {
 struct SubstanceGrid {
     int32_t cols, rows;
     float cellSize;
-    std::vector<float> organics, calcium, light;
+    std::vector<float> organics, calcium;
     void resize(int32_t c, int32_t r, float s) {
         cols = c; rows = r; cellSize = s;
         size_t total = (size_t)c * r;
-        organics.assign(total, 0.1f); calcium.assign(total, 0.05f); light.assign(total, 1.0f);
+        organics.assign(total, 0.1f); calcium.assign(total, 0.05f);
     }
     inline int32_t idx(float x, float y) const {
         int cx = std::clamp((int)(x/cellSize), 0, cols-1);
@@ -61,12 +61,10 @@ public:
     int32_t spawnCell(float x, float y, float r, float h, float vr, float vg, float vb, int32_t oid);
     int32_t spawnBone(int32_t a, int32_t b, BoneType t, float s);
     void destroyCell(int32_t idx);
-    void spawnCollisionTest();
 private:
     WorldConfig m_config;
     SubstanceGrid m_grid;
     Cell m_cells[MAX_CELLS];
     BoneConstraint m_bones[MAX_BONES];
     int32_t m_activeCellCount = 0, m_activeBoneCount = 0;
-    void solvePhysics(float dt);
 };
