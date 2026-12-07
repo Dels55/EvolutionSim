@@ -8,7 +8,7 @@ public:
     RendererGL();
     void onSurfaceCreated();
     void onSurfaceChanged(int w, int h);
-    void render(const SimulationWorld& world, bool vis, float zoom, float cx, float cy, int qPart, int qBloom);
+    void render(const SimulationWorld& world, bool vis, float zoom, float cx, float cy, int qPart, int qB);
 private:
     GLuint buildProgram(const char* vs, const char* fs);
     int m_w, m_h;
