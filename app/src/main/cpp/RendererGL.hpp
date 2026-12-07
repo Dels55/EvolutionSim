@@ -5,13 +5,13 @@
 
 class RendererGL {
 public:
-    RendererGL(); ~RendererGL();
+    RendererGL();
     void onSurfaceCreated();
     void onSurfaceChanged(int w, int h);
-    void render(const SimulationWorld& w, bool vis, float zoom, float cx, float cy);
+    void render(const SimulationWorld& world, bool vis, float zoom, float cx, float cy, int qPart, int qBloom);
 private:
     GLuint buildProgram(const char* vs, const char* fs);
-    int m_viewportWidth, m_viewportHeight;
-    GLuint m_cellProgram, m_partProgram, m_cellVao, m_partVbo;
-    std::vector<float> m_partData;
+    int m_w, m_h;
+    GLuint m_cellProg, m_partProg, m_cellVao, m_circleVbo, m_instGeomVbo, m_instColVbo, m_partVbo;
+    std::vector<float> m_geomBuf, m_colBuf, m_partBuf;
 };
