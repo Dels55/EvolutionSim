@@ -3,6 +3,7 @@ package com.evolution.sim
 import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -15,25 +16,44 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.delay
 import java.util.Locale
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
 class MainActivity : ComponentActivity() {
     private var isSimRunning by mutableStateOf(false)
+    private var worldW by mutableStateOf(3000f)
+    private var worldH by mutableStateOf(2000f)
+    private var initLightInt by mutableStateOf(1.0f)
+    private var initLightDiff by mutableStateOf(0.35f)
+    private var initLightAng by mutableStateOf(270f)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 if (!isSimRunning) {
-                    StartConfigScreen(onStartSimulation = { w, h, step, maxCells, mode, prok, vir ->
-                        NativeBridge.initSimulation(w, h, step, maxCells, mode, prok, vir)
+                    StartConfigScreen(onStartSimulation = { w, h, step, maxCells, pher, prot, mode, prok, vir, lInt, lDiff, lAng ->
+                        worldW = w
+                        worldH = h
+                        initLightInt = lInt
+                        initLightDiff = lDiff
+                        initLightAng = lAng
+                        NativeBridge.initSimulation(w, h, step, maxCells, pher, prot, mode, prok, vir, lInt, lDiff, lAng)
                         isSimRunning = true
                     })
                 } else {
-                    SimulationScreen(onBackToMenu = { isSimRunning = false })
+                    SimulationScreen(
+                        initialCamX = worldW * 0.5f,
+                        initialCamY = worldH * 0.5f,
+                        initialLightInt = initLightInt,
+                        initialLightDiff = initLightDiff,
+                        initialLightAng = initLightAng,
+                        onBackToMenu = { isSimRunning = false }
+                    )
                 }
             }
         }
@@ -42,46 +62,86 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun StartConfigScreen(
-    onStartSimulation: (width: Float, height: Float, step: Float, maxCells: Int, mode: Int, prok: Boolean, vir: Boolean) -> Unit
+    onStartSimulation: (
+        width: Float, height: Float, step: Float, maxCells: Int,
+        pher: Int, prot: Int, mode: Int, prok: Boolean, vir: Boolean,
+        lInt: Float, lDiff: Float, lAng: Float
+    ) -> Unit
 ) {
     var width by remember { mutableStateOf(3000f) }
     var height by remember { mutableStateOf(2000f) }
     var step by remember { mutableStateOf(25f) }
     var maxCellsPerOrg by remember { mutableStateOf(64f) }
+    var numPheromones by remember { mutableStateOf(3f) }
+    var numProteins by remember { mutableStateOf(3f) }
     var selectedMode by remember { mutableStateOf(0) }
     var enableProkaryotes by remember { mutableStateOf(true) }
     var enableViruses by remember { mutableStateOf(true) }
+    var lightIntensity by remember { mutableStateOf(1.0f) }
+    var lightDiffusion by remember { mutableStateOf(0.35f) }
+    var lightAngle by remember { mutableStateOf(270f) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF10121A))
-            .padding(24.dp)
+            .padding(20.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text("Параметры мира и симуляции", style = MaterialTheme.typography.headlineMedium, color = Color.White)
 
-        Text("Размер карты (Ширина x Высота): ${width.toInt()} x ${height.toInt()}", color = Color.LightGray)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("Ширина: ${width.toInt()}", color = Color.Gray)
+                Text("Ширина карты: ${width.toInt()}", color = Color.LightGray)
                 Slider(value = width, onValueChange = { width = it }, valueRange = 1000f..6000f)
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text("Высота: ${height.toInt()}", color = Color.Gray)
+                Text("Высота карты: ${height.toInt()}", color = Color.LightGray)
                 Slider(value = height, onValueChange = { height = it }, valueRange = 1000f..6000f)
             }
         }
 
-        Text("Цена деления сетки веществ: ${step.toInt()} ед.", color = Color.LightGray)
-        Slider(value = step, onValueChange = { step = it }, valueRange = 5f..50f)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Цена деления сетки: ${step.toInt()}", color = Color.LightGray)
+                Slider(value = step, onValueChange = { step = it }, valueRange = 10f..60f)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Макс. клеток в организме: ${maxCellsPerOrg.toInt()}", color = Color.LightGray)
+                Slider(value = maxCellsPerOrg, onValueChange = { maxCellsPerOrg = it }, valueRange = 1f..256f)
+            }
+        }
 
-        Text("Макс. клеток в организме: ${maxCellsPerOrg.toInt()}", color = Color.LightGray)
-        Slider(value = maxCellsPerOrg, onValueChange = { maxCellsPerOrg = it }, valueRange = 1f..256f)
+        // Два ползунка феромонов и белков в одну строчку
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Феромоны: ${numPheromones.toInt()}", color = Color.LightGray)
+                Slider(value = numPheromones, onValueChange = { numPheromones = it }, valueRange = 3f..30f, steps = 26)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Белки: ${numProteins.toInt()}", color = Color.LightGray)
+                Slider(value = numProteins, onValueChange = { numProteins = it }, valueRange = 3f..30f, steps = 26)
+            }
+        }
 
-        Text("Режим мира:", color = Color.LightGray)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Глобальное освещение:", color = Color.LightGray)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Сила: ${String.format(Locale.US, "%.2f", lightIntensity)}", color = Color.Gray)
+                Slider(value = lightIntensity, onValueChange = { lightIntensity = it }, valueRange = 0.0f..2.0f)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Диффузия: ${String.format(Locale.US, "%.2f", lightDiffusion)}", color = Color.Gray)
+                Slider(value = lightDiffusion, onValueChange = { lightDiffusion = it }, valueRange = 0.0f..1.0f)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Угол: ${lightAngle.toInt()}°", color = Color.Gray)
+                Slider(value = lightAngle, onValueChange = { lightAngle = it }, valueRange = 0f..360f)
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Button(
                 onClick = { selectedMode = 0 },
                 colors = ButtonDefaults.buttonColors(
@@ -95,23 +155,30 @@ fun StartConfigScreen(
                     containerColor = if (selectedMode == 1) MaterialTheme.colorScheme.primary else Color.DarkGray
                 )
             ) { Text("Террариум") }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = enableProkaryotes, onCheckedChange = { enableProkaryotes = it })
+                Text("Прокариоты", color = Color.White)
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = enableViruses, onCheckedChange = { enableViruses = it })
+                Text("Вирусы", color = Color.White)
+            }
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = enableProkaryotes, onCheckedChange = { enableProkaryotes = it })
-            Text("Включить Прокариотов", color = Color.White)
-        }
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = enableViruses, onCheckedChange = { enableViruses = it })
-            Text("Включить Вирусы / Фаги", color = Color.White)
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
         Button(
-            onClick = { onStartSimulation(width, height, step, maxCellsPerOrg.toInt(), selectedMode, enableProkaryotes, enableViruses) },
-            modifier = Modifier.fillMaxWidth().height(56.dp)
+            onClick = {
+                onStartSimulation(
+                    width, height, step, maxCellsPerOrg.toInt(),
+                    numPheromones.toInt(), numProteins.toInt(),
+                    selectedMode, enableProkaryotes, enableViruses,
+                    lightIntensity, lightDiffusion, lightAngle
+                )
+            },
+            modifier = Modifier.fillMaxWidth().height(54.dp)
         ) {
             Text("Создать и запустить мир")
         }
@@ -119,22 +186,60 @@ fun StartConfigScreen(
 }
 
 @Composable
-fun SimulationScreen(onBackToMenu: () -> Unit) {
-    var isVisualMode by remember { mutableStateOf(true) }
+fun SimulationScreen(
+    initialCamX: Float,
+    initialCamY: Float,
+    initialLightInt: Float,
+    initialLightDiff: Float,
+    initialLightAng: Float,
+    onBackToMenu: () -> Unit
+) {
+    val isVisualMode = remember { mutableStateOf(true) }
     var targetTPS by remember { mutableStateOf(60f) }
     var timeScale by remember { mutableStateOf(1.0f) }
     var isLinkedTimeTPS by remember { mutableStateOf(true) }
+    var isPanelExpanded by remember { mutableStateOf(true) }
 
-    var camX by remember { mutableStateOf(1500f) }
-    var camY by remember { mutableStateOf(1000f) }
-    var zoom by remember { mutableStateOf(1.0f) }
+    var lightIntensity by remember { mutableStateOf(initialLightInt) }
+    var lightDiffusion by remember { mutableStateOf(initialLightDiff) }
+    var lightAngle by remember { mutableStateOf(initialLightAng) }
 
-    var lastTouchX by remember { mutableStateOf(0f) }
-    var lastTouchY by remember { mutableStateOf(0f) }
+    val camX = remember { mutableStateOf(initialCamX) }
+    val camY = remember { mutableStateOf(initialCamY) }
+    val zoom = remember { mutableStateOf(1.0f) }
+
+    var telemetry by remember { mutableStateOf(intArrayOf(0, 0, 0)) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            telemetry = NativeBridge.getTelemetry()
+            delay(120)
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
             factory = { context ->
+                var lastTouchX = 0f
+                var lastTouchY = 0f
+                var isScaling = false
+
+                val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                    override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                        isScaling = true
+                        return true
+                    }
+
+                    override fun onScale(detector: ScaleGestureDetector): Boolean {
+                        zoom.value = (zoom.value * detector.scaleFactor).coerceIn(0.15f, 8.0f)
+                        return true
+                    }
+
+                    override fun onScaleEnd(detector: ScaleGestureDetector) {
+                        isScaling = false
+                    }
+                })
+
                 GLSurfaceView(context).apply {
                     setEGLContextClientVersion(3)
                     setRenderer(object : GLSurfaceView.Renderer {
@@ -147,24 +252,34 @@ fun SimulationScreen(onBackToMenu: () -> Unit) {
                         override fun onDrawFrame(gl: GL10?) {
                             val dt = (1.0f / targetTPS) * timeScale
                             NativeBridge.stepSimulation(dt)
-                            NativeBridge.drawFrame(isVisualMode, zoom, camX, camY)
+                            NativeBridge.drawFrame(isVisualMode.value, zoom.value, camX.value, camY.value)
                         }
                     })
                     renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
 
                     setOnTouchListener { _, event ->
-                        when (event.action) {
+                        scaleDetector.onTouchEvent(event)
+                        when (event.actionMasked) {
                             MotionEvent.ACTION_DOWN -> {
                                 lastTouchX = event.x
                                 lastTouchY = event.y
                             }
+                            MotionEvent.ACTION_POINTER_UP -> {
+                                val remainingIndex = if (event.actionIndex == 0) 1 else 0
+                                if (remainingIndex < event.pointerCount) {
+                                    lastTouchX = event.getX(remainingIndex)
+                                    lastTouchY = event.getY(remainingIndex)
+                                }
+                            }
                             MotionEvent.ACTION_MOVE -> {
-                                val dx = event.x - lastTouchX
-                                val dy = event.y - lastTouchY
-                                camX -= dx / zoom
-                                camY += dy / zoom
-                                lastTouchX = event.x
-                                lastTouchY = event.y
+                                if (!isScaling && event.pointerCount == 1) {
+                                    val dx = event.x - lastTouchX
+                                    val dy = event.y - lastTouchY
+                                    camX.value -= dx / zoom.value
+                                    camY.value += dy / zoom.value
+                                    lastTouchX = event.x
+                                    lastTouchY = event.y
+                                }
                             }
                         }
                         true
@@ -174,40 +289,100 @@ fun SimulationScreen(onBackToMenu: () -> Unit) {
             modifier = Modifier.fillMaxSize()
         )
 
-        // Оверлей управления
+        // Живая телеметрия в левом верхнем углу (работает и в техническом режиме)
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .background(Color(0x99000000))
+                .padding(8.dp)
+        ) {
+            Text(
+                "Тик: ${telemetry[2]} | Клетки: ${telemetry[0]} | Связи: ${telemetry[1]}",
+                color = Color.Green,
+                fontSize = 12.sp
+            )
+            Text(
+                "Режим: ${if (isVisualMode.value) "Визуальный" else "Технический (частицы скрыты)"}",
+                color = Color.LightGray,
+                fontSize = 11.sp
+            )
+        }
+
+        // Правая прокручиваемая панель управления
         Column(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .background(Color(0xAA000000))
-                .padding(12.dp)
-                .width(220.dp),
+                .width(230.dp)
+                .then(if (isPanelExpanded) Modifier.fillMaxHeight() else Modifier.wrapContentHeight())
+                .background(Color(0xBB000000))
+                .padding(10.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Button(onClick = { isVisualMode = !isVisualMode }, modifier = Modifier.fillMaxWidth()) {
-                Text(if (isVisualMode) "Режим: Визуальный" else "Режим: Технический")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Button(
+                    onClick = { isPanelExpanded = !isPanelExpanded },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(4.dp)
+                ) {
+                    Text(if (isPanelExpanded) "Скрыть" else "Панель", fontSize = 12.sp)
+                }
+                Button(
+                    onClick = onBackToMenu,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(4.dp)
+                ) {
+                    Text("В меню", fontSize = 12.sp)
+                }
             }
 
-            Text("TPS: ${targetTPS.toInt()}", color = Color.White)
-            Slider(value = targetTPS, onValueChange = {
-                targetTPS = it
-                if (isLinkedTimeTPS) timeScale = targetTPS / 60.0f
-            }, valueRange = 10f..240f)
+            if (isPanelExpanded) {
+                Button(
+                    onClick = { isVisualMode.value = !isVisualMode.value },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (isVisualMode.value) "Режим: Визуальный" else "Режим: Технический")
+                }
 
-            Text("Time Scale: ${String.format(Locale.US, "%.2f", timeScale)}x", color = Color.White)
-            Slider(value = timeScale, onValueChange = { timeScale = it }, valueRange = 0.1f..10.0f)
+                Button(
+                    onClick = { NativeBridge.spawnCollisionTest() },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Тест удара (спавн)")
+                }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = isLinkedTimeTPS, onCheckedChange = { isLinkedTimeTPS = it })
-                Text("Связать Time/TPS", color = Color.White)
-            }
+                Text("TPS: ${targetTPS.toInt()}", color = Color.White, fontSize = 13.sp)
+                Slider(value = targetTPS, onValueChange = {
+                    targetTPS = it
+                    if (isLinkedTimeTPS) timeScale = targetTPS / 60.0f
+                }, valueRange = 10f..240f)
 
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Button(onClick = { zoom *= 1.25f }, modifier = Modifier.weight(1f)) { Text("+") }
-                Button(onClick = { zoom /= 1.25f }, modifier = Modifier.weight(1f)) { Text("-") }
-            }
+                Text("Time Scale: ${String.format(Locale.US, "%.2f", timeScale)}x", color = Color.White, fontSize = 13.sp)
+                Slider(value = timeScale, onValueChange = { timeScale = it }, valueRange = 0.1f..10.0f)
 
-            Button(onClick = onBackToMenu, modifier = Modifier.fillMaxWidth()) {
-                Text("В меню")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = isLinkedTimeTPS, onCheckedChange = { isLinkedTimeTPS = it })
+                    Text("Связать Time/TPS", color = Color.White, fontSize = 12.sp)
+                }
+
+                HorizontalDivider(color = Color.DarkGray)
+                Text("Свет: Сила ${String.format(Locale.US, "%.1f", lightIntensity)}", color = Color.LightGray, fontSize = 12.sp)
+                Slider(value = lightIntensity, onValueChange = {
+                    lightIntensity = it
+                    NativeBridge.setLightParams(lightIntensity, lightDiffusion, lightAngle)
+                }, valueRange = 0f..2f)
+
+                Text("Диффузия света: ${String.format(Locale.US, "%.2f", lightDiffusion)}", color = Color.LightGray, fontSize = 12.sp)
+                Slider(value = lightDiffusion, onValueChange = {
+                    lightDiffusion = it
+                    NativeBridge.setLightParams(lightIntensity, lightDiffusion, lightAngle)
+                }, valueRange = 0f..1f)
+
+                Text("Угол света: ${lightAngle.toInt()}°", color = Color.LightGray, fontSize = 12.sp)
+                Slider(value = lightAngle, onValueChange = {
+                    lightAngle = it
+                    NativeBridge.setLightParams(lightIntensity, lightDiffusion, lightAngle)
+                }, valueRange = 0f..360f)
             }
         }
     }
