@@ -72,6 +72,54 @@ Java_com_evolution_sim_NativeBridge_setRenderSettings(
     g_renderer->setQuality(qualityParticles, qualityEffects, qualityGlow);
 }
 
+JNIEXPORT jint JNICALL
+Java_com_evolution_sim_NativeBridge_selectCellAt(JNIEnv* env, jobject /* this */, jfloat x, jfloat y) {
+    std::lock_guard<std::mutex> lock(g_simMutex);
+    if (g_world) {
+        return g_world->selectCellAt(x, y);
+    }
+    return -1;
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_evolution_sim_NativeBridge_getSelectedCellDetails(JNIEnv* env, jobject /* this */) {
+    std::lock_guard<std::mutex> lock(g_simMutex);
+    if (!g_world) return nullptr;
+
+    int id = g_world->getSelectedCellId();
+    if (id < 0 || id >= g_world->getMaxUsedCellIndex()) return nullptr;
+
+    const Cell* cells = g_world->getCells();
+    const Cell& c = cells[id];
+    if (!c.active) return nullptr;
+
+    jfloat details[12];
+    details[0] = static_cast<jfloat>(c.id);
+    details[1] = static_cast<jfloat>(c.organismId);
+    details[2] = static_cast<jfloat>(c.generation);
+    details[3] = c.atp;
+    details[4] = c.maxAtp;
+    details[5] = c.age;
+    details[6] = c.hardness;
+    details[7] = c.photoRatio;
+    details[8] = c.absorbRatio;
+    details[9] = c.posX;
+    details[10] = c.posY;
+    details[11] = c.radius;
+
+    jfloatArray res = env->NewFloatArray(12);
+    env->SetFloatArrayRegion(res, 0, 12, details);
+    return res;
+}
+
+JNIEXPORT void JNICALL
+Java_com_evolution_sim_NativeBridge_clearSelection(JNIEnv* env, jobject /* this */) {
+    std::lock_guard<std::mutex> lock(g_simMutex);
+    if (g_world) {
+        g_world->setSelectedCellId(-1);
+    }
+}
+
 JNIEXPORT void JNICALL
 Java_com_evolution_sim_NativeBridge_spawnCollisionTest(JNIEnv* env, jobject /* this */) {
     std::lock_guard<std::mutex> lock(g_simMutex);
