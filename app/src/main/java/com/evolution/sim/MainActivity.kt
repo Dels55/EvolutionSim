@@ -227,12 +227,25 @@ fun SimulationScreen(
     val zoom = remember { mutableStateOf(1.0f) }
     var isFollowMode by remember { mutableStateOf(false) }
 
+    var renderFPS by remember { mutableStateOf(0) }
     var telemetry by remember { mutableStateOf(intArrayOf(0, 0, 0)) }
     var selectedDetails by remember { mutableStateOf<FloatArray?>(null) }
+
+    // Камера с плавной инерцией (Пункты 2 и 3)
+    var camVelX by remember { mutableStateOf(0f) }
+    var camVelY by remember { mutableStateOf(0f) }
 
     LaunchedEffect(Unit) {
         NativeBridge.setRenderSettings(qualityParticles, qualityEffects, qualityGlow)
         while (true) {
+            // Плавное затухание скорости камеры (Инерция)
+            if (!isFollowMode && (kotlin.math.abs(camVelX) > 0.1f || kotlin.math.abs(camVelY) > 0.1f)) {
+                camX.value -= camVelX / zoom.value
+                camY.value += camVelY / zoom.value
+                camVelX *= 0.92f
+                camVelY *= 0.92f
+            }
+
             telemetry = NativeBridge.getTelemetry()
             val details = NativeBridge.getSelectedCellDetails()
             selectedDetails = details
@@ -240,7 +253,7 @@ fun SimulationScreen(
                 camX.value = details[9]
                 camY.value = details[10]
             }
-            delay(100)
+            delay(16)
         }
     }
 
@@ -251,6 +264,9 @@ fun SimulationScreen(
                 var lastTouchY = 0f
                 var touchStartNs = 0L
                 var isScaling = false
+
+                var frameCount = 0
+                var lastFpsCalcNs = System.nanoTime()
 
                 val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
                     override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
@@ -291,6 +307,15 @@ fun SimulationScreen(
                             }
                             lastFrameNs = System.nanoTime()
 
+                            // Расчёт честного FPS (Пункт 4)
+                            frameCount++
+                            val now = System.nanoTime()
+                            if (now - lastFpsCalcNs >= 500_000_000L) {
+                                renderFPS = ((frameCount * 1_000_000_000L) / (now - lastFpsCalcNs)).toInt()
+                                frameCount = 0
+                                lastFpsCalcNs = now
+                            }
+
                             val dt = (1.0f / targetTPS) * timeScale
                             NativeBridge.stepSimulation(dt)
                             NativeBridge.drawFrame(isVisualMode.value, zoom.value, camX.value, camY.value)
@@ -304,7 +329,20 @@ fun SimulationScreen(
                             MotionEvent.ACTION_DOWN -> {
                                 lastTouchX = event.x
                                 lastTouchY = event.y
+                                camVelX = 0f
+                                camVelY = 0f
                                 touchStartNs = System.nanoTime()
+                            }
+                            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
+                                // Плавный сброс дельты при смене пальцев (Пункт 2)
+                                val actionIdx = event.actionIndex
+                                if (event.actionMasked == MotionEvent.ACTION_POINTER_UP) {
+                                    val remIdx = if (actionIdx == 0) 1 else 0
+                                    if (remIdx < event.pointerCount) {
+                                        lastTouchX = event.getX(remIdx)
+                                        lastTouchY = event.getY(remIdx)
+                                    }
+                                }
                             }
                             MotionEvent.ACTION_UP -> {
                                 val elapsedMs = (System.nanoTime() - touchStartNs) / 1_000_000L
@@ -320,11 +358,13 @@ fun SimulationScreen(
                                 if (!isScaling && event.pointerCount == 1) {
                                     val dx = event.x - lastTouchX
                                     val dy = event.y - lastTouchY
-                                    if (kotlin.math.abs(dx) > 3f || kotlin.math.abs(dy) > 3f) {
+                                    if (kotlin.math.abs(dx) > 1.5f || kotlin.math.abs(dy) > 1.5f) {
                                         isFollowMode = false
+                                        camX.value -= dx / zoom.value
+                                        camY.value += dy / zoom.value
+                                        camVelX = dx * 0.45f
+                                        camVelY = dy * 0.45f
                                     }
-                                    camX.value -= dx / zoom.value
-                                    camY.value += dy / zoom.value
                                     lastTouchX = event.x
                                     lastTouchY = event.y
                                 }
@@ -337,7 +377,7 @@ fun SimulationScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Телеметрия сверху слева
+        // Телеметрия с FPS (Пункт 4)
         Column(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -345,7 +385,7 @@ fun SimulationScreen(
                 .padding(8.dp)
         ) {
             Text(
-                "Тик: ${telemetry[2]} | Клетки: ${telemetry[0]} | Связи: ${telemetry[1]}",
+                "FPS: $renderFPS | Тик: ${telemetry[2]} | Клетки: ${telemetry[0]} | Связи: ${telemetry[1]}",
                 color = Color.Green,
                 fontSize = 12.sp
             )
@@ -356,7 +396,7 @@ fun SimulationScreen(
             )
         }
 
-        // Инспектор выделенной клетки (снизу слева)
+        // Инспектор клетки
         selectedDetails?.let { d ->
             Card(
                 modifier = Modifier
@@ -406,7 +446,7 @@ fun SimulationScreen(
             }
         }
 
-        // Правая меню-панель
+        // Правая панель
         Column(
             modifier = Modifier
                 .align(Alignment.TopEnd)
