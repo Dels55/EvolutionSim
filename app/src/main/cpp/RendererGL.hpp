@@ -12,6 +12,6 @@ public:
 private:
     GLuint build(const char* v, const char* f);
     int m_w, m_h;
-    GLuint m_cProg, m_cVao, m_cVbo, m_giVbo, m_ciVbo;
-    std::vector<float> m_gB, m_cB;
+    GLuint m_cProg, m_pProg, m_cVao, m_cVbo, m_giVbo, m_ciVbo, m_pVbo;
+    std::vector<float> m_gBuf, m_cBuf, m_pBuf;
 };
