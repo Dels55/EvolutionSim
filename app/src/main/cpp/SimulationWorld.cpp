@@ -73,7 +73,7 @@ void SimulationWorld::seedRandomPopulation(int count) {
 
 int32_t SimulationWorld::selectCellAt(float x, float y) {
     int32_t bestId = -1;
-    float minSq = 1200.0f; // Максимальная дистанция клика
+    float minSq = 1200.0f;
     for (int i = 0; i < m_highWaterCell; ++i) {
         if (!m_cells[i].active) continue;
         float dx = m_cells[i].posX - x;
@@ -207,7 +207,7 @@ int32_t SimulationWorld::divideCell(int32_t parentIdx, bool attachWithBone) {
     if (attachWithBone && getOrganismCellCount(p.organismId) < m_config.maxCellsPerOrganism) {
         spawnBone(parentIdx, dIdx, (p.hardness > 0.5f) ? BoneType::HARD : BoneType::SOFT, 0.8f);
     } else {
-        d.organismId = dIdx + 1000; // Новый отдельный организм
+        d.organismId = dIdx + 1000;
     }
 
     return dIdx;
@@ -246,9 +246,9 @@ void SimulationWorld::spawnCollisionTest() {
     float cx = m_config.worldWidth * 0.5f;
     float cy = m_config.worldHeight * 0.5f;
 
-    int32_t h1 = spawnCell(cx - 280, cy, 18.0f, 0.95f, 220.0f, 0.0f, 0.85f, 0.92f, 1.0f, 10);
-    int32_t h2 = spawnCell(cx - 310, cy + 25, 16.0f, 0.90f, 220.0f, 0.0f, 0.6f, 0.85f, 0.95f, 10);
-    int32_t h3 = spawnCell(cx - 310, cy - 25, 16.0f, 0.90f, 220.0f, 0.0f, 0.6f, 0.85f, 0.95f, 10);
+    int32_t h1 = spawnCell(cx - 280, cy, 18.0f, 0.95f, 100.0f, 0.0f, 0.85f, 0.92f, 1.0f, 10);
+    int32_t h2 = spawnCell(cx - 310, cy + 25, 16.0f, 0.90f, 100.0f, 0.0f, 0.6f, 0.85f, 0.95f, 10);
+    int32_t h3 = spawnCell(cx - 310, cy - 25, 16.0f, 0.90f, 100.0f, 0.0f, 0.6f, 0.85f, 0.95f, 10);
     spawnBone(h1, h2, BoneType::HARD, 1.0f);
     spawnBone(h1, h3, BoneType::HARD, 1.0f);
     spawnBone(h2, h3, BoneType::HARD, 1.0f);
@@ -256,7 +256,7 @@ void SimulationWorld::spawnCollisionTest() {
     int32_t prev = -1;
     for (int i = 0; i < 6; ++i) {
         int32_t sc = spawnCell(cx + 80 + i * 28, cy + (i % 2 ? 15.0f : -15.0f),
-                               15.0f, 0.12f, -90.0f, 0.0f, 0.95f, 0.4f, 0.35f, 11);
+                               15.0f, 0.12f, -50.0f, 0.0f, 0.95f, 0.4f, 0.35f, 11);
         if (prev != -1) spawnBone(prev, sc, BoneType::SOFT, 0.4f);
         prev = sc;
     }
@@ -280,7 +280,7 @@ void SimulationWorld::updateBiologyAndBrains(float dt) {
 
         c.atp += (photoGain + absorbGain);
 
-        // 2. Расход энергии на поддержание жизни
+        // 2. Расход энергии на жизнь
         float baseCost = (0.25f + c.radius * 0.02f + c.hardness * 0.4f) * dt;
         c.atp -= baseCost;
 
@@ -298,31 +298,30 @@ void SimulationWorld::updateBiologyAndBrains(float dt) {
         inputs[2] = std::clamp(localOrg * 0.2f, 0.0f, 1.0f);
         inputs[3] = m_grid.calcium[gIdx] * 0.2f;
 
-        // Градиент органики
         float orgRight = (gIdx + 1 < m_grid.organics.size()) ? m_grid.organics[gIdx + 1] : localOrg;
         float orgUp = (gIdx + m_grid.cols < m_grid.organics.size()) ? m_grid.organics[gIdx + m_grid.cols] : localOrg;
         inputs[4] = std::clamp((orgRight - localOrg) * 2.0f, -1.0f, 1.0f);
         inputs[5] = std::clamp((orgUp - localOrg) * 2.0f, -1.0f, 1.0f);
-        inputs[6] = std::sin(c.age * 2.0f); // Часы
+        inputs[6] = std::sin(c.age * 2.0f);
         inputs[7] = c.hardness;
 
         c.brain.evaluate(inputs);
 
-        // 4. Реализация выходов нейросети
-        float thrust = (c.brain.outputs[0] + 1.0f) * 0.5f * 85.0f; // Ускорение
-        float turn = c.brain.outputs[1] * 3.5f * dt;             // Поворот
-        float divideTrigger = c.brain.outputs[2];                 // Деление
-        float attachMode = c.brain.outputs[3];                    // Режим скрепления
+        // 4. Замедленный импульс движения (Пункт 1: снижено до 14.0f)
+        float thrust = (c.brain.outputs[0] + 1.0f) * 0.5f * 14.0f;
+        float turn = c.brain.outputs[1] * 2.5f * dt;
+        float divideTrigger = c.brain.outputs[2];
+        float attachMode = c.brain.outputs[3];
 
         c.angle += turn;
-        float moveCost = (thrust * 0.002f) * dt;
+        float moveCost = (thrust * 0.005f) * dt;
         if (c.atp > moveCost) {
             c.atp -= moveCost;
             c.posX += std::cos(c.angle) * thrust * dt;
             c.posY += std::sin(c.angle) * thrust * dt;
         }
 
-        // Автоматическое деление при изобилии АТФ
+        // Автоматическое деление
         if ((divideTrigger > 0.5f || c.atp > c.maxAtp * 0.88f) && c.atp > 55.0f) {
             divideCell(i, attachMode > 0.0f);
         }
