@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -224,14 +225,22 @@ fun SimulationScreen(
     val camX = remember { mutableStateOf(initialCamX) }
     val camY = remember { mutableStateOf(initialCamY) }
     val zoom = remember { mutableStateOf(1.0f) }
+    var isFollowMode by remember { mutableStateOf(false) }
 
     var telemetry by remember { mutableStateOf(intArrayOf(0, 0, 0)) }
+    var selectedDetails by remember { mutableStateOf<FloatArray?>(null) }
 
     LaunchedEffect(Unit) {
         NativeBridge.setRenderSettings(qualityParticles, qualityEffects, qualityGlow)
         while (true) {
             telemetry = NativeBridge.getTelemetry()
-            delay(120)
+            val details = NativeBridge.getSelectedCellDetails()
+            selectedDetails = details
+            if (details != null && isFollowMode) {
+                camX.value = details[9]
+                camY.value = details[10]
+            }
+            delay(100)
         }
     }
 
@@ -240,6 +249,7 @@ fun SimulationScreen(
             factory = { context ->
                 var lastTouchX = 0f
                 var lastTouchY = 0f
+                var touchStartNs = 0L
                 var isScaling = false
 
                 val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -288,24 +298,31 @@ fun SimulationScreen(
                     })
                     renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
 
-                    setOnTouchListener { _, event ->
+                    setOnTouchListener { v, event ->
                         scaleDetector.onTouchEvent(event)
                         when (event.actionMasked) {
                             MotionEvent.ACTION_DOWN -> {
                                 lastTouchX = event.x
                                 lastTouchY = event.y
+                                touchStartNs = System.nanoTime()
                             }
-                            MotionEvent.ACTION_POINTER_UP -> {
-                                val remainingIndex = if (event.actionIndex == 0) 1 else 0
-                                if (remainingIndex < event.pointerCount) {
-                                    lastTouchX = event.getX(remainingIndex)
-                                    lastTouchY = event.getY(remainingIndex)
+                            MotionEvent.ACTION_UP -> {
+                                val elapsedMs = (System.nanoTime() - touchStartNs) / 1_000_000L
+                                if (!isScaling && elapsedMs < 220) {
+                                    val viewW = v.width.toFloat()
+                                    val viewH = v.height.toFloat()
+                                    val worldX = camX.value + (event.x - viewW * 0.5f) / zoom.value
+                                    val worldY = camY.value - (event.y - viewH * 0.5f) / zoom.value
+                                    NativeBridge.selectCellAt(worldX, worldY)
                                 }
                             }
                             MotionEvent.ACTION_MOVE -> {
                                 if (!isScaling && event.pointerCount == 1) {
                                     val dx = event.x - lastTouchX
                                     val dy = event.y - lastTouchY
+                                    if (kotlin.math.abs(dx) > 3f || kotlin.math.abs(dy) > 3f) {
+                                        isFollowMode = false
+                                    }
                                     camX.value -= dx / zoom.value
                                     camY.value += dy / zoom.value
                                     lastTouchX = event.x
@@ -320,6 +337,7 @@ fun SimulationScreen(
             modifier = Modifier.fillMaxSize()
         )
 
+        // Телеметрия сверху слева
         Column(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -332,12 +350,63 @@ fun SimulationScreen(
                 fontSize = 12.sp
             )
             Text(
-                "Режим: ${if (isVisualMode.value) "Визуальный" else "Технический (частицы скрыты)"} | Зум: ${String.format(Locale.US, "%.2f", zoom.value)}x",
+                "Режим: ${if (isVisualMode.value) "Визуальный" else "Технический"} | Зум: ${String.format(Locale.US, "%.2f", zoom.value)}x",
                 color = Color.LightGray,
                 fontSize = 11.sp
             )
         }
 
+        // Инспектор выделенной клетки (снизу слева)
+        selectedDetails?.let { d ->
+            Card(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(12.dp)
+                    .width(260.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xDD141822))
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Клетка #${d[0].toInt()} (Орг. #${d[1].toInt()})", color = Color.Yellow, fontSize = 14.sp)
+                        TextButton(onClick = {
+                            NativeBridge.clearSelection()
+                            isFollowMode = false
+                        }) {
+                            Text("✕", color = Color.Red, fontSize = 16.sp)
+                        }
+                    }
+                    Text("Поколение: ${d[2].toInt()} | Возраст: ${d[5].toInt()} с", color = Color.White, fontSize = 12.sp)
+                    Text("АТФ: ${d[3].toInt()} / ${d[4].toInt()}", color = Color.Green, fontSize = 12.sp)
+                    LinearProgressIndicator(
+                        progress = { (d[3] / d[4]).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(6.dp),
+                        color = Color.Green,
+                        trackColor = Color.DarkGray
+                    )
+                    Text("Твёрдость: ${String.format(Locale.US, "%.2f", d[6])}", color = Color.LightGray, fontSize = 12.sp)
+                    Text("Питание: Фотосинтез ${(d[7]*100).toInt()}% / Органика ${(d[8]*100).toInt()}%", color = Color.Cyan, fontSize = 11.sp)
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+                        Button(
+                            onClick = { isFollowMode = !isFollowMode },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isFollowMode) MaterialTheme.colorScheme.primary else Color.DarkGray
+                            )
+                        ) {
+                            Text(if (isFollowMode) "Слежение: Вкл" else "Следить", fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Правая меню-панель
         Column(
             modifier = Modifier
                 .align(Alignment.TopEnd)
