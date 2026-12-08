@@ -2,7 +2,6 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "com.evolution.sim"
     compileSdk = 34
-    ndkVersion = "25.2.9519653"
     defaultConfig {
         applicationId = "com.evolution.sim"
         minSdk = 26; targetSdk = 34; versionCode = 1; versionName = "1.0"
