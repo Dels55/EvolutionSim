@@ -14,15 +14,17 @@ uniform float uZoom;
 out vec4 vColor;
 out vec2 vLocalPos;
 out float vZoom;
+out float vSelected;
 
 void main() {
     vec2 worldPos = aLocalPos * aGeom.zw + aGeom.xy;
     vec2 viewPos = (worldPos - uCameraPos) * uZoom;
     vec2 ndcPos = (viewPos / uScreenSize) * 2.0;
     gl_Position = vec4(ndcPos, 0.0, 1.0);
-    vColor = aColor;
+    vColor = vec4(aColor.rgb, abs(aColor.a));
     vLocalPos = aLocalPos;
     vZoom = uZoom;
+    vSelected = (aColor.a < 0.0) ? 1.0 : 0.0;
 }
 )";
 
@@ -31,6 +33,7 @@ precision mediump float;
 in vec4 vColor;
 in vec2 vLocalPos;
 in float vZoom;
+in float vSelected;
 
 uniform int uEffects;
 uniform int uGlow;
@@ -44,13 +47,21 @@ void main() {
     vec3 col = vColor.rgb;
     float alpha = (1.0 - smoothstep(0.92, 1.0, d)) * vColor.a;
 
+    // Выделение выбранной клетки золотым кольцом
+    if (vSelected > 0.5) {
+        if (d > 0.72 && d < 0.96) {
+            col = vec3(1.0, 0.85, 0.2);
+            alpha = 1.0;
+        }
+    }
+
     // LOD 1: обводка мембраны
-    if (d > 0.84) {
+    if (d > 0.84 && vSelected <= 0.5) {
         col = mix(col, col * 1.25 + vec3(0.08), 0.5);
     }
 
-    // LOD 2: органоиды (ядро, хлоропласты/включения, фибриллы)
-    if (vZoom > 0.85 && uEffects >= 1) {
+    // LOD 2: органоиды
+    if (vZoom > 0.85 && uEffects >= 1 && vSelected <= 0.5) {
         float nucDist = length(vLocalPos - vec2(0.18, 0.12));
         if (nucDist < 0.24) {
             col = mix(col, col * 0.42 + vec3(0.05, 0.02, 0.12), 0.75);
@@ -62,8 +73,8 @@ void main() {
         }
     }
 
-    // LOD 3: мелкие детали при сильном приближении (поры, гранулы, везикулы)
-    if (vZoom > 2.2 && uEffects >= 2) {
+    // LOD 3: мелкие детали
+    if (vZoom > 2.2 && uEffects >= 2 && vSelected <= 0.5) {
         float gran = length(mod(vLocalPos * 5.0, 1.0) - vec2(0.5));
         if (gran < 0.16 && d < 0.78) {
             col += vec3(0.08, 0.10, 0.06);
@@ -74,7 +85,7 @@ void main() {
         }
     }
 
-    // Свечение (Glow: 0=откл, 1=низкое, 2=высокое)
+    // Свечение (Glow)
     if (uGlow == 1) {
         float rim = smoothstep(0.6, 1.0, d);
         col += vColor.rgb * rim * 0.25;
@@ -145,7 +156,7 @@ void main() {
 )";
 
 static const char* PART_VS = R"(#version 300 es
-layout(location = 0) in vec4 aPosTypeSize; // x, y, type, size
+layout(location = 0) in vec4 aPosTypeSize;
 layout(location = 1) in float aBright;
 
 uniform vec2 uScreenSize;
@@ -163,10 +174,10 @@ void main() {
 
     int t = int(aPosTypeSize.z + 0.5);
     vec3 baseCol = vec3(0.3, 0.85, 0.45);
-    if (t == 1) baseCol = vec3(0.85, 0.90, 0.96);      // Кальций
-    else if (t == 2) baseCol = vec3(0.95, 0.80, 0.35); // Натрий
-    else if (t == 3) baseCol = vec3(0.35, 0.78, 0.95); // Азот
-    else if (t == 4) baseCol = vec3(0.75, 0.45, 0.95); // Белок
+    if (t == 1) baseCol = vec3(0.85, 0.90, 0.96);
+    else if (t == 2) baseCol = vec3(0.95, 0.80, 0.35);
+    else if (t == 3) baseCol = vec3(0.35, 0.78, 0.95);
+    else if (t == 4) baseCol = vec3(0.75, 0.45, 0.95);
 
     vColor = clamp(baseCol * aBright, 0.0, 1.0);
     vAlpha = clamp((uZoom - 0.55) * 1.1, 0.0, 0.75);
@@ -333,24 +344,24 @@ void RendererGL::render(const SimulationWorld& world, bool visualMode, float zoo
     const WorldConfig& cfg = world.getConfig();
     const SubstanceGrid& grid = world.getGrid();
 
-    // 1. Сетка веществ и света
+    // 1. Сетка веществ с мягким гиперболическим тангенсом (без слепящего чисто-белого цвета)
     if (grid.cols > 0 && grid.rows > 0) {
         size_t total = static_cast<size_t>(grid.cols) * grid.rows;
         m_texPixels.resize(total * 4);
 
         for (size_t i = 0; i < total; ++i) {
             float l = std::clamp(grid.light[i], 0.1f, 1.5f);
-            float org = std::clamp(grid.organics[i] * 0.15f, 0.0f, 1.0f);
-            float calc = std::clamp(grid.calcium[i] * 0.15f, 0.0f, 1.0f);
-            float prot = (grid.numProteins > 0) ? std::clamp(grid.proteins[i] * 0.25f, 0.0f, 1.0f) : 0.0f;
+            float org = std::tanh(grid.organics[i] * 0.05f); // Тональное сжатие
+            float calc = std::tanh(grid.calcium[i] * 0.05f);
+            float prot = (grid.numProteins > 0) ? std::tanh(grid.proteins[i] * 0.08f) : 0.0f;
 
-            float r = (0.04f + prot * 0.7f + calc * 0.3f) * l;
-            float g = (0.07f + org * 0.65f + calc * 0.35f) * l;
-            float b = (0.14f + calc * 0.6f + prot * 0.3f) * l;
+            float r = (0.04f + prot * 0.6f + calc * 0.3f) * l;
+            float g = (0.07f + org * 0.60f + calc * 0.25f) * l;
+            float b = (0.14f + calc * 0.5f + prot * 0.3f) * l;
 
-            m_texPixels[i * 4 + 0] = static_cast<uint8_t>(std::clamp(r, 0.0f, 1.0f) * 255.0f);
-            m_texPixels[i * 4 + 1] = static_cast<uint8_t>(std::clamp(g, 0.0f, 1.0f) * 255.0f);
-            m_texPixels[i * 4 + 2] = static_cast<uint8_t>(std::clamp(b, 0.0f, 1.0f) * 255.0f);
+            m_texPixels[i * 4 + 0] = static_cast<uint8_t>(std::clamp(r, 0.0f, 0.92f) * 255.0f);
+            m_texPixels[i * 4 + 1] = static_cast<uint8_t>(std::clamp(g, 0.0f, 0.92f) * 255.0f);
+            m_texPixels[i * 4 + 2] = static_cast<uint8_t>(std::clamp(b, 0.0f, 0.92f) * 255.0f);
             m_texPixels[i * 4 + 3] = 255;
         }
 
@@ -373,7 +384,7 @@ void RendererGL::render(const SimulationWorld& world, bool visualMode, float zoo
         glDrawArrays(GL_TRIANGLES, 0, 6);
     }
 
-    // 2. Взвесь питательных веществ (видна при приближении, от 1 до 5 частиц на ячейку при концентрации > 10%)
+    // 2. Взвесь питательных веществ
     if (zoomLevel > 0.55f && grid.cols > 0 && grid.rows > 0 && m_viewportWidth > 0 && m_viewportHeight > 0) {
         m_partBuffer.clear();
         float halfW = (m_viewportWidth * 0.5f) / zoomLevel;
@@ -476,8 +487,9 @@ void RendererGL::render(const SimulationWorld& world, bool visualMode, float zoo
         glDrawArrays(GL_LINES, 0, lineVertexCount);
     }
 
-    // 4. Отрисовка клеток (Instanced + LOD)
+    // 4. Отрисовка клеток
     int32_t maxCell = world.getMaxUsedCellIndex();
+    int32_t selectedId = world.getSelectedCellId();
     m_geomBuffer.clear();
     m_colorBuffer.clear();
     int32_t instanceCount = 0;
@@ -494,7 +506,7 @@ void RendererGL::render(const SimulationWorld& world, bool visualMode, float zoo
         m_colorBuffer.push_back(c.r);
         m_colorBuffer.push_back(c.g);
         m_colorBuffer.push_back(c.b);
-        m_colorBuffer.push_back(c.a);
+        m_colorBuffer.push_back((i == selectedId) ? -c.a : c.a); // Отрицательный альфа = сигнал выделения
         instanceCount++;
     }
 
