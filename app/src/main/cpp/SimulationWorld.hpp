@@ -86,8 +86,8 @@ struct Cell {
     float maxAtp = 120.0f;
     float age = 0.0f;
 
-    float photoRatio = 0.5f;  // Фотосинтез (зелёный пигмент)
-    float absorbRatio = 0.5f; // Питание органикой из среды
+    float photoRatio = 0.5f;
+    float absorbRatio = 0.5f;
 
     float organics = 10.0f;
     float calcium = 1.0f;
