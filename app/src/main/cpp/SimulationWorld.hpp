@@ -3,11 +3,16 @@
 #include <cstdint>
 #include <cmath>
 #include <algorithm>
+#include <random>
 
 constexpr int32_t MAX_CELLS = 10000;
 constexpr int32_t MAX_BONES = 20000;
 constexpr int32_t SPATIAL_MAX_DIM = 200;
 constexpr int32_t SPATIAL_BUCKETS = SPATIAL_MAX_DIM * SPATIAL_MAX_DIM;
+
+constexpr int BRAIN_INPUTS = 8;
+constexpr int BRAIN_HIDDEN = 6;
+constexpr int BRAIN_OUTPUTS = 6;
 
 enum class WorldMode : int32_t {
     PETRI_DISH = 0,
@@ -19,22 +24,70 @@ enum class BoneType : int32_t {
     SOFT = 1
 };
 
+struct CellBrain {
+    float w1[BRAIN_INPUTS * BRAIN_HIDDEN];
+    float w2[BRAIN_HIDDEN * BRAIN_OUTPUTS];
+    float hidden[BRAIN_HIDDEN];
+    float outputs[BRAIN_OUTPUTS];
+
+    void initRandom(std::mt19937& rng) {
+        std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+        for (int i = 0; i < BRAIN_INPUTS * BRAIN_HIDDEN; ++i) w1[i] = dist(rng);
+        for (int i = 0; i < BRAIN_HIDDEN * BRAIN_OUTPUTS; ++i) w2[i] = dist(rng);
+    }
+
+    void mutate(std::mt19937& rng, float rate = 0.08f) {
+        std::uniform_real_distribution<float> chance(0.0f, 1.0f);
+        std::uniform_real_distribution<float> delta(-0.35f, 0.35f);
+        for (int i = 0; i < BRAIN_INPUTS * BRAIN_HIDDEN; ++i) {
+            if (chance(rng) < rate) w1[i] = std::clamp(w1[i] + delta(rng), -2.0f, 2.0f);
+        }
+        for (int i = 0; i < BRAIN_HIDDEN * BRAIN_OUTPUTS; ++i) {
+            if (chance(rng) < rate) w2[i] = std::clamp(w2[i] + delta(rng), -2.0f, 2.0f);
+        }
+    }
+
+    void evaluate(const float* inputs) {
+        for (int h = 0; h < BRAIN_HIDDEN; ++h) {
+            float sum = 0.0f;
+            for (int i = 0; i < BRAIN_INPUTS; ++i) {
+                sum += inputs[i] * w1[i * BRAIN_HIDDEN + h];
+            }
+            hidden[h] = std::tanh(sum);
+        }
+        for (int o = 0; o < BRAIN_OUTPUTS; ++o) {
+            float sum = 0.0f;
+            for (int h = 0; h < BRAIN_HIDDEN; ++h) {
+                sum += hidden[h] * w2[h * BRAIN_OUTPUTS + o];
+            }
+            outputs[o] = std::tanh(sum);
+        }
+    }
+};
+
 struct Cell {
     bool active = false;
     int32_t id = -1;
     int32_t organismId = -1;
+    int32_t generation = 1;
 
     float posX = 0.0f;
     float posY = 0.0f;
     float prevX = 0.0f;
     float prevY = 0.0f;
-    float velX = 0.0f;
-    float velY = 0.0f;
+    float angle = 0.0f;
 
     float radius = 12.0f;
     float mass = 1.0f;
     float invMass = 1.0f;
     float hardness = 0.2f;
+
+    float atp = 60.0f;
+    float maxAtp = 120.0f;
+    float age = 0.0f;
+
+    float photoRatio = 0.5f;  // Фотосинтез (зелёный пигмент)
+    float absorbRatio = 0.5f; // Питание органикой из среды
 
     float organics = 10.0f;
     float calcium = 1.0f;
@@ -47,6 +100,8 @@ struct Cell {
     float amoebaPhase = 0.0f;
     float scaleX = 1.0f;
     float scaleY = 1.0f;
+
+    CellBrain brain;
 };
 
 struct BoneConstraint {
@@ -69,7 +124,6 @@ struct WorldConfig {
     bool enableProkaryotes = true;
     bool enableViruses = true;
     float gravityY = -9.81f;
-    float magneticFieldAngle = 0.0f;
 
     float lightIntensity = 1.0f;
     float lightDiffusion = 0.35f;
@@ -102,7 +156,7 @@ struct SubstanceGrid {
         numProteins = protCount;
         size_t total = static_cast<size_t>(c) * r;
 
-        organics.assign(total, 0.2f);
+        organics.assign(total, 0.25f);
         calcium.assign(total, 0.1f);
         sodium.assign(total, 0.1f);
         oxygen.assign(total, 0.8f);
@@ -134,6 +188,11 @@ public:
     void update(float fixedDeltaTime);
     void setLightParams(float intensity, float diffusion, float angleDeg);
     void spawnCollisionTest();
+    void seedRandomPopulation(int count);
+
+    int32_t selectCellAt(float x, float y);
+    int32_t getSelectedCellId() const { return m_selectedCellId; }
+    void setSelectedCellId(int32_t id) { m_selectedCellId = id; }
 
     const Cell* getCells() const { return m_cells; }
     int32_t getMaxUsedCellIndex() const { return m_highWaterCell; }
@@ -151,11 +210,14 @@ public:
                       float vx, float vy, float r, float g, float b, int32_t orgId);
     int32_t spawnBone(int32_t cellA, int32_t cellB, BoneType type, float stiffness);
     void destroyCell(int32_t cellIdx);
+    int32_t divideCell(int32_t parentIdx, bool attachWithBone);
 
 private:
     WorldConfig m_config;
     SubstanceGrid m_grid;
     uint64_t m_tickCounter = 0;
+    std::mt19937 m_rng{42};
+    int32_t m_selectedCellId = -1;
 
     Cell m_cells[MAX_CELLS];
     int32_t m_freeCellStack[MAX_CELLS];
@@ -182,5 +244,7 @@ private:
     void buildSpatialGrid();
     void solveCollisions(float dt);
     void updateSubstancesAndLight(float dt);
+    void updateBiologyAndBrains(float dt);
     void diffuseField(float* data, float rate, float decay);
+    int32_t getOrganismCellCount(int32_t orgId) const;
 };
