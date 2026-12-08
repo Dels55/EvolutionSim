@@ -1,6 +1,8 @@
 package com.evolution.sim
 import android.opengl.GLSurfaceView
 import android.os.Bundle
+import android.view.ScaleGestureDetector
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.*
@@ -21,23 +23,46 @@ class MainActivity : ComponentActivity() {
                     Button({
                         NativeBridge.initSimulation(3000f, 2000f, 25f, 64, 0, true, true)
                         active = true
-                    }) { Text("Restore & Start") }
+                    }) { Text("Запустить симуляцию (Stage 4)") }
                 }
             } else {
-                AndroidView(factory = { ctx ->
-                    GLSurfaceView(ctx).apply {
-                        setEGLContextClientVersion(3)
-                        setRenderer(object : GLSurfaceView.Renderer {
-                            override fun onSurfaceCreated(gl: javax.microedition.khronos.opengles.GL10?, c: javax.microedition.khronos.egl.EGLConfig?) { NativeBridge.onSurfaceCreated() }
-                            override fun onSurfaceChanged(gl: javax.microedition.khronos.opengles.GL10?, w: Int, h: Int) { NativeBridge.onSurfaceChanged(w,h) }
-                            override fun onDrawFrame(gl: javax.microedition.khronos.opengles.GL10?) {
-                                NativeBridge.stepSimulation(0.016f)
-                                NativeBridge.drawFrame(true, 1f, 1500f, 1000f)
-                            }
-                        })
-                    }
-                }, Modifier.fillMaxSize())
+                SimUI { active = false }
             }
         }
+    }
+}
+
+@Composable
+fun SimUI(onExit: () -> Unit) {
+    val zoom = remember { mutableStateOf(1f) }
+    val camX = remember { mutableStateOf(1500f) }
+    val camY = remember { mutableStateOf(1000f) }
+
+    Box(Modifier.fillMaxSize()) {
+        AndroidView(factory = { ctx ->
+            val scaleDetector = ScaleGestureDetector(ctx, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScale(d: ScaleGestureDetector): Boolean {
+                    zoom.value = (zoom.value * d.scaleFactor).coerceIn(0.2f, 5f)
+                    return true
+                }
+            })
+            GLSurfaceView(ctx).apply {
+                setEGLContextClientVersion(3)
+                setRenderer(object : GLSurfaceView.Renderer {
+                    override fun onSurfaceCreated(gl: javax.microedition.khronos.opengles.GL10?, c: javax.microedition.khronos.egl.EGLConfig?) { NativeBridge.onSurfaceCreated() }
+                    override fun onSurfaceChanged(gl: javax.microedition.khronos.opengles.GL10?, w: Int, h: Int) { NativeBridge.onSurfaceChanged(w,h) }
+                    override fun onDrawFrame(gl: javax.microedition.khronos.opengles.GL10?) {
+                        NativeBridge.stepSimulation(0.016f)
+                        NativeBridge.drawFrame(true, zoom.value, camX.value, camY.value)
+                    }
+                })
+                setOnTouchListener { _, event ->
+                    scaleDetector.onTouchEvent(event)
+                    true
+                }
+            }
+        }, Modifier.fillMaxSize())
+        
+        Button(onExit, Modifier.align(Alignment.TopEnd).padding(16.dp)) { Text("В меню") }
     }
 }
