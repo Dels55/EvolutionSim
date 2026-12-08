@@ -23,6 +23,9 @@ object NativeBridge {
     external fun stepSimulation(dt: Float)
     external fun setLightParams(intensity: Float, diffusion: Float, angleDeg: Float)
     external fun setRenderSettings(qualityParticles: Int, qualityEffects: Int, qualityGlow: Int)
+    external fun selectCellAt(x: Float, y: Float): Int
+    external fun getSelectedCellDetails(): FloatArray?
+    external fun clearSelection()
     external fun spawnCollisionTest()
     external fun getTelemetry(): IntArray
     external fun onSurfaceCreated()
