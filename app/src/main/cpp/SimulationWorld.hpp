@@ -7,6 +7,7 @@
 
 constexpr int32_t MAX_CELLS = 10000;
 constexpr int32_t MAX_BONES = 20000;
+constexpr int32_t MAX_VIRUSES = 2000;
 constexpr int32_t SPATIAL_MAX_DIM = 200;
 constexpr int32_t SPATIAL_BUCKETS = SPATIAL_MAX_DIM * SPATIAL_MAX_DIM;
 
@@ -22,6 +23,12 @@ enum class WorldMode : int32_t {
 enum class BoneType : int32_t {
     HARD = 0,
     SOFT = 1
+};
+
+enum class CellSpecialization : int32_t {
+    METABOLIC_ARMORED = 0, // Совмещённая фотосинтез/защита
+    FLAGELLUM         = 1, // Двигательная со жгутиком
+    SENSOR            = 2  // Сенсорная с усиленной дальностью восприятия
 };
 
 struct CellBrain {
@@ -70,6 +77,7 @@ struct Cell {
     int32_t id = -1;
     int32_t organismId = -1;
     int32_t generation = 1;
+    CellSpecialization spec = CellSpecialization::METABOLIC_ARMORED;
 
     float posX = 0.0f;
     float posY = 0.0f;
@@ -82,14 +90,16 @@ struct Cell {
     float invMass = 1.0f;
     float hardness = 0.2f;
 
-    float atp = 60.0f;
-    float maxAtp = 120.0f;
+    float atp = 35.0f;
+    float maxAtp = 90.0f;
     float age = 0.0f;
 
-    float photoRatio = 0.5f;
+    float photoRatio = 0.5f;  // Обратно пропорционально hardness
     float absorbRatio = 0.5f;
 
-    float organics = 10.0f;
+    float viralLoad = 0.0f;   // Нагрузка заражения (при > 1.0 разрушается)
+
+    float organics = 5.0f;
     float calcium = 1.0f;
     float sodium = 1.0f;
     float oxygen = 2.0f;
@@ -111,6 +121,16 @@ struct BoneConstraint {
     float restDistance = 24.0f;
     float stiffness = 0.8f;
     BoneType type = BoneType::HARD;
+};
+
+struct VirusParticle {
+    bool active = false;
+    float posX = 0.0f;
+    float posY = 0.0f;
+    float velX = 0.0f;
+    float velY = 0.0f;
+    float life = 0.0f;
+    float geneSnippet[4]; // Фрагмент вирусного кода для горизонтального переноса
 };
 
 struct WorldConfig {
@@ -156,11 +176,12 @@ struct SubstanceGrid {
         numProteins = protCount;
         size_t total = static_cast<size_t>(c) * r;
 
-        organics.assign(total, 0.25f);
-        calcium.assign(total, 0.1f);
-        sodium.assign(total, 0.1f);
-        oxygen.assign(total, 0.8f);
-        nitrogen.assign(total, 0.5f);
+        // Пониженная стартовая концентрация питательных веществ
+        organics.assign(total, 0.04f);
+        calcium.assign(total, 0.04f);
+        sodium.assign(total, 0.04f);
+        oxygen.assign(total, 0.6f);
+        nitrogen.assign(total, 0.2f);
 
         pheromones.assign(total * pherCount, 0.0f);
         proteins.assign(total * protCount, 0.0f);
@@ -202,15 +223,20 @@ public:
     int32_t getMaxUsedBoneIndex() const { return m_highWaterBone; }
     int32_t getActiveBoneCount() const { return m_activeBoneCount; }
 
+    const VirusParticle* getViruses() const { return m_viruses; }
+    int32_t getActiveVirusCount() const { return m_activeVirusCount; }
+
     const WorldConfig& getConfig() const { return m_config; }
     const SubstanceGrid& getGrid() const { return m_grid; }
     uint64_t getCurrentTick() const { return m_tickCounter; }
 
     int32_t spawnCell(float x, float y, float radius, float hardness,
-                      float vx, float vy, float r, float g, float b, int32_t orgId);
+                      float vx, float vy, float r, float g, float b, int32_t orgId,
+                      CellSpecialization spec = CellSpecialization::METABOLIC_ARMORED);
     int32_t spawnBone(int32_t cellA, int32_t cellB, BoneType type, float stiffness);
     void destroyCell(int32_t cellIdx);
     int32_t divideCell(int32_t parentIdx, bool attachWithBone);
+    void spawnVirus(float x, float y, float vx, float vy, const float* geneSnippet);
 
 private:
     WorldConfig m_config;
@@ -231,6 +257,9 @@ private:
     int32_t m_highWaterBone = 0;
     int32_t m_activeBoneCount = 0;
 
+    VirusParticle m_viruses[MAX_VIRUSES];
+    int32_t m_activeVirusCount = 0;
+
     int32_t m_spatialHead[SPATIAL_BUCKETS];
     int32_t m_spatialNext[MAX_CELLS];
     int32_t m_spatialCols = 1;
@@ -245,6 +274,7 @@ private:
     void solveCollisions(float dt);
     void updateSubstancesAndLight(float dt);
     void updateBiologyAndBrains(float dt);
+    void updateViruses(float dt);
     void diffuseField(float* data, float rate, float decay);
     int32_t getOrganismCellCount(int32_t orgId) const;
 };
