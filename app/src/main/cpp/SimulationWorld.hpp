@@ -4,6 +4,7 @@
 #include <cmath>
 #include <algorithm>
 #include <random>
+#include <string>
 
 constexpr int32_t MAX_CELLS = 10000;
 constexpr int32_t MAX_BONES = 20000;
@@ -26,9 +27,10 @@ enum class BoneType : int32_t {
 };
 
 enum class CellSpecialization : int32_t {
-    METABOLIC_ARMORED = 0, // Совмещённая фотосинтез/защита
-    FLAGELLUM         = 1, // Двигательная со жгутиком
-    SENSOR            = 2  // Сенсорная с усиленной дальностью восприятия
+    METABOLIC_ARMORED = 0,
+    FLAGELLUM         = 1,
+    SENSOR            = 2,
+    PREDATOR          = 3
 };
 
 struct CellBrain {
@@ -94,10 +96,11 @@ struct Cell {
     float maxAtp = 90.0f;
     float age = 0.0f;
 
-    float photoRatio = 0.5f;  // Обратно пропорционально hardness
+    float photoRatio = 0.5f;
     float absorbRatio = 0.5f;
+    float toxinLevel = 0.0f;
 
-    float viralLoad = 0.0f;   // Нагрузка заражения (при > 1.0 разрушается)
+    float viralLoad = 0.0f;
 
     float organics = 5.0f;
     float calcium = 1.0f;
@@ -130,7 +133,32 @@ struct VirusParticle {
     float velX = 0.0f;
     float velY = 0.0f;
     float life = 0.0f;
-    float geneSnippet[4]; // Фрагмент вирусного кода для горизонтального переноса
+    float geneSnippet[4];
+};
+
+struct SavedCellBlueprint {
+    float relX;
+    float relY;
+    float radius;
+    float hardness;
+    float photoRatio;
+    float toxinLevel;
+    float r, g, b;
+    int32_t spec;
+    CellBrain brain;
+};
+
+struct SavedBoneBlueprint {
+    int32_t idxA;
+    int32_t idxB;
+    int32_t type;
+    float stiffness;
+};
+
+struct SavedOrganism {
+    std::string name;
+    std::vector<SavedCellBlueprint> cells;
+    std::vector<SavedBoneBlueprint> bones;
 };
 
 struct WorldConfig {
@@ -176,7 +204,6 @@ struct SubstanceGrid {
         numProteins = protCount;
         size_t total = static_cast<size_t>(c) * r;
 
-        // Пониженная стартовая концентрация питательных веществ
         organics.assign(total, 0.04f);
         calcium.assign(total, 0.04f);
         sodium.assign(total, 0.04f);
@@ -237,6 +264,15 @@ public:
     void destroyCell(int32_t cellIdx);
     int32_t divideCell(int32_t parentIdx, bool attachWithBone);
     void spawnVirus(float x, float y, float vx, float vy, const float* geneSnippet);
+    void triggerOutbreak();
+
+    int32_t saveOrganismFromCell(int32_t cellId, const char* name);
+    bool spawnSavedOrganism(int32_t blueprintIdx, float atX, float atY);
+    int32_t getSavedOrganismsCount() const { return static_cast<int32_t>(m_savedOrganisms.size()); }
+    const std::vector<SavedOrganism>& getSavedOrganisms() const { return m_savedOrganisms; }
+
+    void getEcosystemStats(int32_t& outMetabolic, int32_t& outFlagellum, int32_t& outSensor, int32_t& outPredator,
+                           float& outAvgAge, int32_t& outMaxGen) const;
 
 private:
     WorldConfig m_config;
@@ -259,6 +295,8 @@ private:
 
     VirusParticle m_viruses[MAX_VIRUSES];
     int32_t m_activeVirusCount = 0;
+
+    std::vector<SavedOrganism> m_savedOrganisms;
 
     int32_t m_spatialHead[SPATIAL_BUCKETS];
     int32_t m_spatialNext[MAX_CELLS];
