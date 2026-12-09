@@ -93,7 +93,7 @@ Java_com_evolution_sim_NativeBridge_getSelectedCellDetails(JNIEnv* env, jobject 
     const Cell& c = cells[id];
     if (!c.active) return nullptr;
 
-    jfloat details[14];
+    jfloat details[15];
     details[0] = static_cast<jfloat>(c.id);
     details[1] = static_cast<jfloat>(c.organismId);
     details[2] = static_cast<jfloat>(c.generation);
@@ -108,9 +108,10 @@ Java_com_evolution_sim_NativeBridge_getSelectedCellDetails(JNIEnv* env, jobject 
     details[11] = c.radius;
     details[12] = static_cast<jfloat>(static_cast<int32_t>(c.spec));
     details[13] = c.viralLoad;
+    details[14] = c.toxinLevel;
 
-    jfloatArray res = env->NewFloatArray(14);
-    env->SetFloatArrayRegion(res, 0, 14, details);
+    jfloatArray res = env->NewFloatArray(15);
+    env->SetFloatArrayRegion(res, 0, 15, details);
     return res;
 }
 
@@ -128,6 +129,70 @@ Java_com_evolution_sim_NativeBridge_spawnCollisionTest(JNIEnv* env, jobject /* t
     if (g_world) {
         g_world->spawnCollisionTest();
     }
+}
+
+JNIEXPORT void JNICALL
+Java_com_evolution_sim_NativeBridge_triggerOutbreak(JNIEnv* env, jobject /* this */) {
+    std::lock_guard<std::mutex> lock(g_simMutex);
+    if (g_world) {
+        g_world->triggerOutbreak();
+    }
+}
+
+JNIEXPORT jint JNICALL
+Java_com_evolution_sim_NativeBridge_saveOrganism(JNIEnv* env, jobject /* this */, jint cellId, jstring name) {
+    std::lock_guard<std::mutex> lock(g_simMutex);
+    if (!g_world) return -1;
+    const char* nativeName = env->GetStringUTFChars(name, nullptr);
+    int32_t idx = g_world->saveOrganismFromCell(cellId, nativeName);
+    env->ReleaseStringUTFChars(name, nativeName);
+    return idx;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_evolution_sim_NativeBridge_spawnSavedOrganism(JNIEnv* env, jobject /* this */, jint idx, jfloat x, jfloat y) {
+    std::lock_guard<std::mutex> lock(g_simMutex);
+    if (g_world) {
+        return g_world->spawnSavedOrganism(idx, x, y);
+    }
+    return false;
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_com_evolution_sim_NativeBridge_getSavedOrganismNames(JNIEnv* env, jobject /* this */) {
+    std::lock_guard<std::mutex> lock(g_simMutex);
+    if (!g_world) return env->NewObjectArray(0, env->FindClass("java/lang/String"), nullptr);
+
+    const auto& orgs = g_world->getSavedOrganisms();
+    jclass stringClass = env->FindClass("java/lang/String");
+    jobjectArray arr = env->NewObjectArray(static_cast<jsize>(orgs.size()), stringClass, nullptr);
+
+    for (size_t i = 0; i < orgs.size(); ++i) {
+        jstring str = env->NewStringUTF(orgs[i].name.c_str());
+        env->SetObjectArrayElement(arr, static_cast<jsize>(i), str);
+        env->DeleteLocalRef(str);
+    }
+    return arr;
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_evolution_sim_NativeBridge_getEcosystemStats(JNIEnv* env, jobject /* this */) {
+    std::lock_guard<std::mutex> lock(g_simMutex);
+    jfloat stats[6] = {0, 0, 0, 0, 0, 0};
+    if (g_world) {
+        int32_t meta, flag, sens, pred, maxGen;
+        float avgAge;
+        g_world->getEcosystemStats(meta, flag, sens, pred, avgAge, maxGen);
+        stats[0] = static_cast<jfloat>(meta);
+        stats[1] = static_cast<jfloat>(flag);
+        stats[2] = static_cast<jfloat>(sens);
+        stats[3] = static_cast<jfloat>(pred);
+        stats[4] = avgAge;
+        stats[5] = static_cast<jfloat>(maxGen);
+    }
+    jfloatArray arr = env->NewFloatArray(6);
+    env->SetFloatArrayRegion(arr, 0, 6, stats);
+    return arr;
 }
 
 JNIEXPORT jintArray JNICALL
