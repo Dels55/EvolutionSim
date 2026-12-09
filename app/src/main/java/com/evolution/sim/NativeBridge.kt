@@ -27,6 +27,11 @@ object NativeBridge {
     external fun getSelectedCellDetails(): FloatArray?
     external fun clearSelection()
     external fun spawnCollisionTest()
+    external fun triggerOutbreak()
+    external fun saveOrganism(cellId: Int, name: String): Int
+    external fun spawnSavedOrganism(idx: Int, x: Float, y: Float): Boolean
+    external fun getSavedOrganismNames(): Array<String>
+    external fun getEcosystemStats(): FloatArray
     external fun getTelemetry(): IntArray
     external fun onSurfaceCreated()
     external fun onSurfaceChanged(width: Int, height: Int)
