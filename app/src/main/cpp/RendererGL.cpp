@@ -15,7 +15,6 @@ out vec4 vColor;
 out vec2 vLocalPos;
 out float vZoom;
 out float vSelected;
-out float vViral;
 
 void main() {
     vec2 worldPos = aLocalPos * aGeom.zw + aGeom.xy;
@@ -26,7 +25,6 @@ void main() {
     vLocalPos = aLocalPos;
     vZoom = uZoom;
     vSelected = (aColor.a < 0.0) ? 1.0 : 0.0;
-    vViral = aGeom.w > 100.0 ? 1.0 : 0.0;
 }
 )";
 
@@ -49,7 +47,6 @@ void main() {
     vec3 col = vColor.rgb;
     float alpha = (1.0 - smoothstep(0.92, 1.0, d)) * vColor.a;
 
-    // Выделение выбранной клетки золотым пульсирующим кольцом
     if (vSelected > 0.5) {
         if (d > 0.72 && d < 0.96) {
             col = vec3(1.0, 0.85, 0.2);
@@ -57,12 +54,10 @@ void main() {
         }
     }
 
-    // LOD 1: мембрана
     if (d > 0.84 && vSelected <= 0.5) {
         col = mix(col, col * 1.25 + vec3(0.08), 0.5);
     }
 
-    // LOD 2: органоиды
     if (vZoom > 0.85 && uEffects >= 1 && vSelected <= 0.5) {
         float nucDist = length(vLocalPos - vec2(0.18, 0.12));
         if (nucDist < 0.24) {
@@ -75,7 +70,6 @@ void main() {
         }
     }
 
-    // LOD 3: микродетали и поры
     if (vZoom > 2.2 && uEffects >= 2 && vSelected <= 0.5) {
         float gran = length(mod(vLocalPos * 5.0, 1.0) - vec2(0.5));
         if (gran < 0.16 && d < 0.78) {
@@ -87,7 +81,6 @@ void main() {
         }
     }
 
-    // Свечение (Glow)
     if (uGlow == 1) {
         float rim = smoothstep(0.6, 1.0, d);
         col += vColor.rgb * rim * 0.25;
@@ -176,11 +169,11 @@ void main() {
 
     int t = int(aPosTypeSize.z + 0.5);
     vec3 baseCol = vec3(0.3, 0.85, 0.45);
-    if (t == 1) baseCol = vec3(0.85, 0.90, 0.96);      // Кальций
-    else if (t == 2) baseCol = vec3(0.95, 0.80, 0.35); // Натрий
-    else if (t == 3) baseCol = vec3(0.35, 0.78, 0.95); // Азот
-    else if (t == 4) baseCol = vec3(0.75, 0.45, 0.95); // Белок
-    else if (t == 9) baseCol = vec3(1.0, 0.25, 0.25);  // Вирус (красный)
+    if (t == 1) baseCol = vec3(0.85, 0.90, 0.96);
+    else if (t == 2) baseCol = vec3(0.95, 0.80, 0.35);
+    else if (t == 3) baseCol = vec3(0.35, 0.78, 0.95);
+    else if (t == 4) baseCol = vec3(0.75, 0.45, 0.95);
+    else if (t == 9) baseCol = vec3(1.0, 0.25, 0.25);
 
     vColor = clamp(baseCol * aBright, 0.0, 1.0);
     vAlpha = (t == 9) ? 0.95 : clamp((uZoom - 0.55) * 1.1, 0.0, 0.75);
@@ -347,7 +340,6 @@ void RendererGL::render(const SimulationWorld& world, bool visualMode, float zoo
     const WorldConfig& cfg = world.getConfig();
     const SubstanceGrid& grid = world.getGrid();
 
-    // 1. Сетка питательных веществ
     if (grid.cols > 0 && grid.rows > 0) {
         size_t total = static_cast<size_t>(grid.cols) * grid.rows;
         m_texPixels.resize(total * 4);
@@ -387,19 +379,17 @@ void RendererGL::render(const SimulationWorld& world, bool visualMode, float zoo
         glDrawArrays(GL_TRIANGLES, 0, 6);
     }
 
-    // 2. Взвесь питательных веществ и вирусных частиц
     if (m_viewportWidth > 0 && m_viewportHeight > 0) {
         m_partBuffer.clear();
         float halfW = (m_viewportWidth * 0.5f) / zoomLevel;
         float halfH = (m_viewportHeight * 0.5f) / zoomLevel;
 
-        // Отрисовка вирусов (красные маркеры)
         const VirusParticle* viruses = world.getViruses();
         for (int i = 0; i < MAX_VIRUSES; ++i) {
             if (viruses[i].active) {
                 m_partBuffer.push_back(viruses[i].posX);
                 m_partBuffer.push_back(viruses[i].posY);
-                m_partBuffer.push_back(9.0f); // Type 9: Virus
+                m_partBuffer.push_back(9.0f);
                 m_partBuffer.push_back(6.0f);
                 m_partBuffer.push_back(1.0f);
             }
@@ -467,7 +457,6 @@ void RendererGL::render(const SimulationWorld& world, bool visualMode, float zoo
         }
     }
 
-    // 3. Кости
     const Cell* cells = world.getCells();
     const BoneConstraint* bones = world.getBones();
     int32_t maxBone = world.getMaxUsedBoneIndex();
@@ -505,7 +494,6 @@ void RendererGL::render(const SimulationWorld& world, bool visualMode, float zoo
         glDrawArrays(GL_LINES, 0, lineVertexCount);
     }
 
-    // 4. Клетки
     int32_t maxCell = world.getMaxUsedCellIndex();
     int32_t selectedId = world.getSelectedCellId();
     m_geomBuffer.clear();
