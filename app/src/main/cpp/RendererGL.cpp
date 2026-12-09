@@ -15,6 +15,7 @@ out vec4 vColor;
 out vec2 vLocalPos;
 out float vZoom;
 out float vSelected;
+out float vViral;
 
 void main() {
     vec2 worldPos = aLocalPos * aGeom.zw + aGeom.xy;
@@ -25,6 +26,7 @@ void main() {
     vLocalPos = aLocalPos;
     vZoom = uZoom;
     vSelected = (aColor.a < 0.0) ? 1.0 : 0.0;
+    vViral = aGeom.w > 100.0 ? 1.0 : 0.0;
 }
 )";
 
@@ -47,6 +49,7 @@ void main() {
     vec3 col = vColor.rgb;
     float alpha = (1.0 - smoothstep(0.92, 1.0, d)) * vColor.a;
 
+    // Выделение выбранной клетки золотым пульсирующим кольцом
     if (vSelected > 0.5) {
         if (d > 0.72 && d < 0.96) {
             col = vec3(1.0, 0.85, 0.2);
@@ -54,10 +57,12 @@ void main() {
         }
     }
 
+    // LOD 1: мембрана
     if (d > 0.84 && vSelected <= 0.5) {
         col = mix(col, col * 1.25 + vec3(0.08), 0.5);
     }
 
+    // LOD 2: органоиды
     if (vZoom > 0.85 && uEffects >= 1 && vSelected <= 0.5) {
         float nucDist = length(vLocalPos - vec2(0.18, 0.12));
         if (nucDist < 0.24) {
@@ -70,6 +75,7 @@ void main() {
         }
     }
 
+    // LOD 3: микродетали и поры
     if (vZoom > 2.2 && uEffects >= 2 && vSelected <= 0.5) {
         float gran = length(mod(vLocalPos * 5.0, 1.0) - vec2(0.5));
         if (gran < 0.16 && d < 0.78) {
@@ -81,6 +87,7 @@ void main() {
         }
     }
 
+    // Свечение (Glow)
     if (uGlow == 1) {
         float rim = smoothstep(0.6, 1.0, d);
         col += vColor.rgb * rim * 0.25;
@@ -169,13 +176,14 @@ void main() {
 
     int t = int(aPosTypeSize.z + 0.5);
     vec3 baseCol = vec3(0.3, 0.85, 0.45);
-    if (t == 1) baseCol = vec3(0.85, 0.90, 0.96);
-    else if (t == 2) baseCol = vec3(0.95, 0.80, 0.35);
-    else if (t == 3) baseCol = vec3(0.35, 0.78, 0.95);
-    else if (t == 4) baseCol = vec3(0.75, 0.45, 0.95);
+    if (t == 1) baseCol = vec3(0.85, 0.90, 0.96);      // Кальций
+    else if (t == 2) baseCol = vec3(0.95, 0.80, 0.35); // Натрий
+    else if (t == 3) baseCol = vec3(0.35, 0.78, 0.95); // Азот
+    else if (t == 4) baseCol = vec3(0.75, 0.45, 0.95); // Белок
+    else if (t == 9) baseCol = vec3(1.0, 0.25, 0.25);  // Вирус (красный)
 
     vColor = clamp(baseCol * aBright, 0.0, 1.0);
-    vAlpha = clamp((uZoom - 0.55) * 1.1, 0.0, 0.75);
+    vAlpha = (t == 9) ? 0.95 : clamp((uZoom - 0.55) * 1.1, 0.0, 0.75);
 }
 )";
 
@@ -339,7 +347,7 @@ void RendererGL::render(const SimulationWorld& world, bool visualMode, float zoo
     const WorldConfig& cfg = world.getConfig();
     const SubstanceGrid& grid = world.getGrid();
 
-    // 1. Сетка веществ
+    // 1. Сетка питательных веществ
     if (grid.cols > 0 && grid.rows > 0) {
         size_t total = static_cast<size_t>(grid.cols) * grid.rows;
         m_texPixels.resize(total * 4);
@@ -379,53 +387,68 @@ void RendererGL::render(const SimulationWorld& world, bool visualMode, float zoo
         glDrawArrays(GL_TRIANGLES, 0, 6);
     }
 
-    // 2. Взвесь веществ
-    if (zoomLevel > 0.55f && grid.cols > 0 && grid.rows > 0 && m_viewportWidth > 0 && m_viewportHeight > 0) {
+    // 2. Взвесь питательных веществ и вирусных частиц
+    if (m_viewportWidth > 0 && m_viewportHeight > 0) {
         m_partBuffer.clear();
         float halfW = (m_viewportWidth * 0.5f) / zoomLevel;
         float halfH = (m_viewportHeight * 0.5f) / zoomLevel;
-        int32_t minX = std::clamp(static_cast<int32_t>((camX - halfW) / grid.cellSize), 0, grid.cols - 1);
-        int32_t maxX = std::clamp(static_cast<int32_t>((camX + halfW) / grid.cellSize), 0, grid.cols - 1);
-        int32_t minY = std::clamp(static_cast<int32_t>((camY - halfH) / grid.cellSize), 0, grid.rows - 1);
-        int32_t maxY = std::clamp(static_cast<int32_t>((camY + halfH) / grid.cellSize), 0, grid.rows - 1);
 
-        float threshold = (zoomLevel > 2.2f) ? 0.04f : 0.10f;
-        int32_t maxPerCell = (m_qualityParticles == 0) ? 1 : ((m_qualityParticles == 1) ? 3 : 5);
-        if (zoomLevel < 1.2f) maxPerCell = std::min(maxPerCell, 2);
+        // Отрисовка вирусов (красные маркеры)
+        const VirusParticle* viruses = world.getViruses();
+        for (int i = 0; i < MAX_VIRUSES; ++i) {
+            if (viruses[i].active) {
+                m_partBuffer.push_back(viruses[i].posX);
+                m_partBuffer.push_back(viruses[i].posY);
+                m_partBuffer.push_back(9.0f); // Type 9: Virus
+                m_partBuffer.push_back(6.0f);
+                m_partBuffer.push_back(1.0f);
+            }
+        }
 
-        size_t total = static_cast<size_t>(grid.cols) * grid.rows;
-        for (int32_t gy = minY; gy <= maxY; ++gy) {
-            for (int32_t gx = minX; gx <= maxX; ++gx) {
-                size_t idx = static_cast<size_t>(gy) * grid.cols + gx;
-                float org = grid.organics[idx];
-                float calc = grid.calcium[idx];
-                float sod = grid.sodium[idx];
-                float nit = grid.nitrogen[idx];
-                float prot = (grid.numProteins > 0 && idx < total) ? grid.proteins[idx] : 0.0f;
+        if (zoomLevel > 0.55f && grid.cols > 0 && grid.rows > 0) {
+            int32_t minX = std::clamp(static_cast<int32_t>((camX - halfW) / grid.cellSize), 0, grid.cols - 1);
+            int32_t maxX = std::clamp(static_cast<int32_t>((camX + halfW) / grid.cellSize), 0, grid.cols - 1);
+            int32_t minY = std::clamp(static_cast<int32_t>((camY - halfH) / grid.cellSize), 0, grid.rows - 1);
+            int32_t maxY = std::clamp(static_cast<int32_t>((camY + halfH) / grid.cellSize), 0, grid.rows - 1);
 
-                float maxVal = std::max({org, calc, sod, nit, prot});
-                if (maxVal < threshold) continue;
+            float threshold = (zoomLevel > 2.2f) ? 0.04f : 0.10f;
+            int32_t maxPerCell = (m_qualityParticles == 0) ? 1 : ((m_qualityParticles == 1) ? 3 : 5);
+            if (zoomLevel < 1.2f) maxPerCell = std::min(maxPerCell, 2);
 
-                int32_t pType = 0;
-                if (calc > org && calc >= sod && calc >= nit && calc >= prot) pType = 1;
-                else if (sod > org && sod >= calc && sod >= nit && sod >= prot) pType = 2;
-                else if (nit > org && nit >= calc && nit >= sod && nit >= prot) pType = 3;
-                else if (prot > org && prot >= calc && prot >= sod && prot >= nit) pType = 4;
+            size_t total = static_cast<size_t>(grid.cols) * grid.rows;
+            for (int32_t gy = minY; gy <= maxY; ++gy) {
+                for (int32_t gx = minX; gx <= maxX; ++gx) {
+                    size_t idx = static_cast<size_t>(gy) * grid.cols + gx;
+                    float org = grid.organics[idx];
+                    float calc = grid.calcium[idx];
+                    float sod = grid.sodium[idx];
+                    float nit = grid.nitrogen[idx];
+                    float prot = (grid.numProteins > 0 && idx < total) ? grid.proteins[idx] : 0.0f;
 
-                int32_t count = std::clamp(static_cast<int32_t>(maxVal * 4.0f), 1, maxPerCell);
-                for (int32_t k = 0; k < count; ++k) {
-                    uint32_t h1 = quickHash(static_cast<uint32_t>(idx * 31 + k * 7 + pType));
-                    uint32_t h2 = quickHash(h1 ^ 0x9e3779b9U);
-                    float ox = (static_cast<float>(h1 & 0xFF) / 255.0f) * grid.cellSize;
-                    float oy = (static_cast<float>((h1 >> 8) & 0xFF) / 255.0f) * grid.cellSize;
-                    float bright = 0.90f + (static_cast<float>(h2 & 0xFF) / 255.0f) * 0.20f;
-                    float size = 2.6f + (static_cast<float>((h2 >> 8) & 0xFF) / 255.0f) * 2.4f;
+                    float maxVal = std::max({org, calc, sod, nit, prot});
+                    if (maxVal < threshold) continue;
 
-                    m_partBuffer.push_back(gx * grid.cellSize + ox);
-                    m_partBuffer.push_back(gy * grid.cellSize + oy);
-                    m_partBuffer.push_back(static_cast<float>(pType));
-                    m_partBuffer.push_back(size);
-                    m_partBuffer.push_back(bright);
+                    int32_t pType = 0;
+                    if (calc > org && calc >= sod && calc >= nit && calc >= prot) pType = 1;
+                    else if (sod > org && sod >= calc && sod >= nit && sod >= prot) pType = 2;
+                    else if (nit > org && nit >= calc && nit >= sod && nit >= prot) pType = 3;
+                    else if (prot > org && prot >= calc && prot >= sod && prot >= nit) pType = 4;
+
+                    int32_t count = std::clamp(static_cast<int32_t>(maxVal * 4.0f), 1, maxPerCell);
+                    for (int32_t k = 0; k < count; ++k) {
+                        uint32_t h1 = quickHash(static_cast<uint32_t>(idx * 31 + k * 7 + pType));
+                        uint32_t h2 = quickHash(h1 ^ 0x9e3779b9U);
+                        float ox = (static_cast<float>(h1 & 0xFF) / 255.0f) * grid.cellSize;
+                        float oy = (static_cast<float>((h1 >> 8) & 0xFF) / 255.0f) * grid.cellSize;
+                        float bright = 0.90f + (static_cast<float>(h2 & 0xFF) / 255.0f) * 0.20f;
+                        float size = 2.6f + (static_cast<float>((h2 >> 8) & 0xFF) / 255.0f) * 2.4f;
+
+                        m_partBuffer.push_back(gx * grid.cellSize + ox);
+                        m_partBuffer.push_back(gy * grid.cellSize + oy);
+                        m_partBuffer.push_back(static_cast<float>(pType));
+                        m_partBuffer.push_back(size);
+                        m_partBuffer.push_back(bright);
+                    }
                 }
             }
         }
