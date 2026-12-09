@@ -197,6 +197,12 @@ private fun glowLabel(level: Int): String = when (level) {
     else -> "Высокое"
 }
 
+private fun specLabel(specCode: Int): String = when (specCode) {
+    1 -> "Жгутиковая (Движение)"
+    2 -> "Сенсорная (Восприятие)"
+    else -> "Метаболическая (Фото/Броня)"
+}
+
 @Composable
 fun SimulationScreen(
     initialCamX: Float,
@@ -228,22 +234,21 @@ fun SimulationScreen(
     var isFollowMode by remember { mutableStateOf(false) }
 
     var renderFPS by remember { mutableStateOf(0) }
-    var telemetry by remember { mutableStateOf(intArrayOf(0, 0, 0)) }
+    var telemetry by remember { mutableStateOf(intArrayOf(0, 0, 0, 0)) }
     var selectedDetails by remember { mutableStateOf<FloatArray?>(null) }
 
-    // Камера с плавной инерцией (Пункты 2 и 3)
+    // Камера: затухание увеличено до 0.85 (Пункт 4)
     var camVelX by remember { mutableStateOf(0f) }
     var camVelY by remember { mutableStateOf(0f) }
 
     LaunchedEffect(Unit) {
         NativeBridge.setRenderSettings(qualityParticles, qualityEffects, qualityGlow)
         while (true) {
-            // Плавное затухание скорости камеры (Инерция)
             if (!isFollowMode && (kotlin.math.abs(camVelX) > 0.1f || kotlin.math.abs(camVelY) > 0.1f)) {
                 camX.value -= camVelX / zoom.value
                 camY.value += camVelY / zoom.value
-                camVelX *= 0.92f
-                camVelY *= 0.92f
+                camVelX *= 0.85f // Более быстрое и естественное затухание
+                camVelY *= 0.85f
             }
 
             telemetry = NativeBridge.getTelemetry()
@@ -307,7 +312,6 @@ fun SimulationScreen(
                             }
                             lastFrameNs = System.nanoTime()
 
-                            // Расчёт честного FPS (Пункт 4)
                             frameCount++
                             val now = System.nanoTime()
                             if (now - lastFpsCalcNs >= 500_000_000L) {
@@ -334,7 +338,6 @@ fun SimulationScreen(
                                 touchStartNs = System.nanoTime()
                             }
                             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
-                                // Плавный сброс дельты при смене пальцев (Пункт 2)
                                 val actionIdx = event.actionIndex
                                 if (event.actionMasked == MotionEvent.ACTION_POINTER_UP) {
                                     val remIdx = if (actionIdx == 0) 1 else 0
@@ -362,8 +365,8 @@ fun SimulationScreen(
                                         isFollowMode = false
                                         camX.value -= dx / zoom.value
                                         camY.value += dy / zoom.value
-                                        camVelX = dx * 0.45f
-                                        camVelY = dy * 0.45f
+                                        camVelX = dx * 0.40f
+                                        camVelY = dy * 0.40f
                                     }
                                     lastTouchX = event.x
                                     lastTouchY = event.y
@@ -377,7 +380,7 @@ fun SimulationScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Телеметрия с FPS (Пункт 4)
+        // Верхний бар с FPS и вирусами
         Column(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -385,7 +388,7 @@ fun SimulationScreen(
                 .padding(8.dp)
         ) {
             Text(
-                "FPS: $renderFPS | Тик: ${telemetry[2]} | Клетки: ${telemetry[0]} | Связи: ${telemetry[1]}",
+                "FPS: $renderFPS | Тик: ${telemetry[2]} | Клетки: ${telemetry[0]} | Связи: ${telemetry[1]} | Вирусы: ${telemetry[3]}",
                 color = Color.Green,
                 fontSize = 12.sp
             )
@@ -402,7 +405,7 @@ fun SimulationScreen(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .padding(12.dp)
-                    .width(260.dp),
+                    .width(270.dp),
                 shape = RoundedCornerShape(12.dp),
                 colors = CardDefaults.cardColors(containerColor = Color(0xDD141822))
             ) {
@@ -412,7 +415,7 @@ fun SimulationScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Клетка #${d[0].toInt()} (Орг. #${d[1].toInt()})", color = Color.Yellow, fontSize = 14.sp)
+                        Text("Клетка #${d[0].toInt()} (Орг. #${d[1].toInt()})", color = Color.Yellow, fontSize = 13.sp)
                         TextButton(onClick = {
                             NativeBridge.clearSelection()
                             isFollowMode = false
@@ -420,6 +423,7 @@ fun SimulationScreen(
                             Text("✕", color = Color.Red, fontSize = 16.sp)
                         }
                     }
+                    Text("Роль: ${specLabel(d[12].toInt())}", color = Color.Cyan, fontSize = 12.sp)
                     Text("Поколение: ${d[2].toInt()} | Возраст: ${d[5].toInt()} с", color = Color.White, fontSize = 12.sp)
                     Text("АТФ: ${d[3].toInt()} / ${d[4].toInt()}", color = Color.Green, fontSize = 12.sp)
                     LinearProgressIndicator(
@@ -428,8 +432,16 @@ fun SimulationScreen(
                         color = Color.Green,
                         trackColor = Color.DarkGray
                     )
-                    Text("Твёрдость: ${String.format(Locale.US, "%.2f", d[6])}", color = Color.LightGray, fontSize = 12.sp)
-                    Text("Питание: Фотосинтез ${(d[7]*100).toInt()}% / Органика ${(d[8]*100).toInt()}%", color = Color.Cyan, fontSize = 11.sp)
+                    Text("Защита: ${(d[6]*100).toInt()}% | Фотосинтез: ${(d[7]*100).toInt()}%", color = Color.LightGray, fontSize = 11.sp)
+                    if (d[13] > 0.05f) {
+                        Text("Вирусная нагрузка: ${(d[13]*100).toInt()}%", color = Color.Red, fontSize = 11.sp)
+                        LinearProgressIndicator(
+                            progress = { d[13].coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(4.dp),
+                            color = Color.Red,
+                            trackColor = Color.DarkGray
+                        )
+                    }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
                         Button(
@@ -446,7 +458,7 @@ fun SimulationScreen(
             }
         }
 
-        // Правая панель
+        // Правое меню
         Column(
             modifier = Modifier
                 .align(Alignment.TopEnd)
