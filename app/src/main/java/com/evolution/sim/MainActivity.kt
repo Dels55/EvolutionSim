@@ -7,7 +7,10 @@ import android.view.ScaleGestureDetector
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -200,6 +203,7 @@ private fun glowLabel(level: Int): String = when (level) {
 private fun specLabel(specCode: Int): String = when (specCode) {
     1 -> "Жгутиковая (Движение)"
     2 -> "Сенсорная (Восприятие)"
+    3 -> "Хищник (Фагоцитоз)"
     else -> "Метаболическая (Фото/Броня)"
 }
 
@@ -219,6 +223,11 @@ fun SimulationScreen(
     var isPanelExpanded by remember { mutableStateOf(true) }
     var showGraphicsDialog by remember { mutableStateOf(false) }
 
+    var isBottomDrawerOpen by remember { mutableStateOf(false) }
+    var savedNames by remember { mutableStateOf(arrayOf<String>()) }
+    var saveNameInput by remember { mutableStateOf("") }
+    var showSaveDialog by remember { mutableStateOf(false) }
+
     var lightIntensity by remember { mutableStateOf(initialLightInt) }
     var lightDiffusion by remember { mutableStateOf(initialLightDiff) }
     var lightAngle by remember { mutableStateOf(initialLightAng) }
@@ -235,23 +244,25 @@ fun SimulationScreen(
 
     var renderFPS by remember { mutableStateOf(0) }
     var telemetry by remember { mutableStateOf(intArrayOf(0, 0, 0, 0)) }
+    var ecoStats by remember { mutableStateOf(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f)) }
     var selectedDetails by remember { mutableStateOf<FloatArray?>(null) }
 
-    // Камера: затухание увеличено до 0.85 (Пункт 4)
     var camVelX by remember { mutableStateOf(0f) }
     var camVelY by remember { mutableStateOf(0f) }
 
     LaunchedEffect(Unit) {
         NativeBridge.setRenderSettings(qualityParticles, qualityEffects, qualityGlow)
+        savedNames = NativeBridge.getSavedOrganismNames()
         while (true) {
             if (!isFollowMode && (kotlin.math.abs(camVelX) > 0.1f || kotlin.math.abs(camVelY) > 0.1f)) {
                 camX.value -= camVelX / zoom.value
                 camY.value += camVelY / zoom.value
-                camVelX *= 0.85f // Более быстрое и естественное затухание
+                camVelX *= 0.85f
                 camVelY *= 0.85f
             }
 
             telemetry = NativeBridge.getTelemetry()
+            ecoStats = NativeBridge.getEcosystemStats()
             val details = NativeBridge.getSelectedCellDetails()
             selectedDetails = details
             if (details != null && isFollowMode) {
@@ -380,7 +391,6 @@ fun SimulationScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Верхний бар с FPS и вирусами
         Column(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -399,12 +409,11 @@ fun SimulationScreen(
             )
         }
 
-        // Инспектор клетки
         selectedDetails?.let { d ->
             Card(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(12.dp)
+                    .padding(start = 12.dp, bottom = if (isBottomDrawerOpen) 150.dp else 48.dp)
                     .width(270.dp),
                 shape = RoundedCornerShape(12.dp),
                 colors = CardDefaults.cardColors(containerColor = Color(0xDD141822))
@@ -432,37 +441,42 @@ fun SimulationScreen(
                         color = Color.Green,
                         trackColor = Color.DarkGray
                     )
-                    Text("Защита: ${(d[6]*100).toInt()}% | Фотосинтез: ${(d[7]*100).toInt()}%", color = Color.LightGray, fontSize = 11.sp)
+                    Text("Защита: ${(d[6]*100).toInt()}% | Токсин: ${(d[14]*100).toInt()}%", color = Color.LightGray, fontSize = 11.sp)
                     if (d[13] > 0.05f) {
                         Text("Вирусная нагрузка: ${(d[13]*100).toInt()}%", color = Color.Red, fontSize = 11.sp)
-                        LinearProgressIndicator(
-                            progress = { d[13].coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth().height(4.dp),
-                            color = Color.Red,
-                            trackColor = Color.DarkGray
-                        )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
                         Button(
                             onClick = { isFollowMode = !isFollowMode },
                             modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(2.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (isFollowMode) MaterialTheme.colorScheme.primary else Color.DarkGray
                             )
                         ) {
                             Text(if (isFollowMode) "Слежение: Вкл" else "Следить", fontSize = 11.sp)
                         }
+                        Button(
+                            onClick = {
+                                saveNameInput = "Organism_${d[1].toInt()}"
+                                showSaveDialog = true
+                            },
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(2.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF335577))
+                        ) {
+                            Text("Сохранить", fontSize = 11.sp)
+                        }
                     }
                 }
             }
         }
 
-        // Правое меню
         Column(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .width(230.dp)
+                .width(235.dp)
                 .then(if (isPanelExpanded) Modifier.fillMaxHeight() else Modifier.wrapContentHeight())
                 .background(Color(0xBB000000))
                 .padding(10.dp)
@@ -502,45 +516,139 @@ fun SimulationScreen(
                 }
 
                 Button(
+                    onClick = { NativeBridge.triggerOutbreak() },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF882233)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Вброс вируса")
+                }
+
+                Button(
                     onClick = { NativeBridge.spawnCollisionTest() },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Тест удара (спавн)")
                 }
 
-                Text("TPS: ${targetTPS.toInt()}", color = Color.White, fontSize = 13.sp)
+                HorizontalDivider(color = Color.DarkGray)
+                Text("Статистика экосистемы:", color = Color.Yellow, fontSize = 13.sp)
+                Text("Фотосинтетики/Броня: ${ecoStats[0].toInt()}", color = Color.Green, fontSize = 11.sp)
+                Text("Хищники: ${ecoStats[3].toInt()}", color = Color.Red, fontSize = 11.sp)
+                Text("Жгутиковые: ${ecoStats[1].toInt()}", color = Color.Yellow, fontSize = 11.sp)
+                Text("Сенсорные: ${ecoStats[2].toInt()}", color = Color.Cyan, fontSize = 11.sp)
+                Text("Ср. возраст: ${String.format(Locale.US, "%.1f", ecoStats[4])} с", color = Color.LightGray, fontSize = 11.sp)
+                Text("Макс. поколение: ${ecoStats[5].toInt()}", color = Color.White, fontSize = 11.sp)
+
+                HorizontalDivider(color = Color.DarkGray)
+                Text("TPS: ${targetTPS.toInt()}", color = Color.White, fontSize = 12.sp)
                 Slider(value = targetTPS, onValueChange = {
                     targetTPS = it
                     if (isLinkedTimeTPS) timeScale = targetTPS / 60.0f
                 }, valueRange = 10f..240f)
 
-                Text("Time Scale: ${String.format(Locale.US, "%.2f", timeScale)}x", color = Color.White, fontSize = 13.sp)
+                Text("Time Scale: ${String.format(Locale.US, "%.2f", timeScale)}x", color = Color.White, fontSize = 12.sp)
                 Slider(value = timeScale, onValueChange = { timeScale = it }, valueRange = 0.1f..10.0f)
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = isLinkedTimeTPS, onCheckedChange = { isLinkedTimeTPS = it })
-                    Text("Связать Time/TPS", color = Color.White, fontSize = 12.sp)
+                    Text("Связать Time/TPS", color = Color.White, fontSize = 11.sp)
                 }
 
                 HorizontalDivider(color = Color.DarkGray)
-                Text("Свет: Сила ${String.format(Locale.US, "%.1f", lightIntensity)}", color = Color.LightGray, fontSize = 12.sp)
+                Text("Свет: Сила ${String.format(Locale.US, "%.1f", lightIntensity)}", color = Color.LightGray, fontSize = 11.sp)
                 Slider(value = lightIntensity, onValueChange = {
                     lightIntensity = it
                     NativeBridge.setLightParams(lightIntensity, lightDiffusion, lightAngle)
                 }, valueRange = 0f..2f)
 
-                Text("Диффузия света: ${String.format(Locale.US, "%.2f", lightDiffusion)}", color = Color.LightGray, fontSize = 12.sp)
+                Text("Диффузия света: ${String.format(Locale.US, "%.2f", lightDiffusion)}", color = Color.LightGray, fontSize = 11.sp)
                 Slider(value = lightDiffusion, onValueChange = {
                     lightDiffusion = it
                     NativeBridge.setLightParams(lightIntensity, lightDiffusion, lightAngle)
                 }, valueRange = 0f..1f)
 
-                Text("Угол света: ${lightAngle.toInt()}°", color = Color.LightGray, fontSize = 12.sp)
+                Text("Угол света: ${lightAngle.toInt()}°", color = Color.LightGray, fontSize = 11.sp)
                 Slider(value = lightAngle, onValueChange = {
                     lightAngle = it
                     NativeBridge.setLightParams(lightIntensity, lightDiffusion, lightAngle)
                 }, valueRange = 0f..360f)
             }
+        }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(Color(0xEE161A24))
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Каталог организмов (${savedNames.size})",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    modifier = Modifier.clickable { isBottomDrawerOpen = !isBottomDrawerOpen }
+                )
+                TextButton(onClick = { isBottomDrawerOpen = !isBottomDrawerOpen }) {
+                    Text(if (isBottomDrawerOpen) "Свернуть ▼" else "Открыть ▲", color = Color.Cyan, fontSize = 12.sp)
+                }
+            }
+
+            if (isBottomDrawerOpen) {
+                if (savedNames.isEmpty()) {
+                    Text("Нет сохранённых существ. Выберите клетку и нажмите «Сохранить».", color = Color.Gray, fontSize = 11.sp)
+                } else {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                    ) {
+                        itemsIndexed(savedNames) { index, name ->
+                            Button(
+                                onClick = {
+                                    NativeBridge.spawnSavedOrganism(index, camX.value, camY.value)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2A3448))
+                            ) {
+                                Text("Спавн: $name", fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showSaveDialog) {
+            AlertDialog(
+                onDismissRequest = { showSaveDialog = false },
+                title = { Text("Сохранить организм") },
+                text = {
+                    OutlinedTextField(
+                        value = saveNameInput,
+                        onValueChange = { saveNameInput = it },
+                        label = { Text("Имя существа") }
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        selectedDetails?.let {
+                            NativeBridge.saveOrganism(it[0].toInt(), saveNameInput)
+                            savedNames = NativeBridge.getSavedOrganismNames()
+                        }
+                        showSaveDialog = false
+                    }) {
+                        Text("Сохранить")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showSaveDialog = false }) {
+                        Text("Отмена")
+                    }
+                }
+            )
         }
 
         if (showGraphicsDialog) {
