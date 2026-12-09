@@ -42,6 +42,15 @@ void SimulationWorld::init(const WorldConfig& config) {
     m_tickCounter = 0;
     seedRandomPopulation(50);
     spawnCollisionTest();
+
+    if (m_config.enableViruses) {
+        std::uniform_real_distribution<float> dx(200.0f, m_config.worldWidth - 200.0f);
+        std::uniform_real_distribution<float> dy(200.0f, m_config.worldHeight - 200.0f);
+        float snip[4] = { 0.7f, -0.5f, 0.3f, -0.2f };
+        for (int i = 0; i < 8; ++i) {
+            spawnVirus(dx(m_rng), dy(m_rng), 12.0f * std::cos(i * 0.8f), 12.0f * std::sin(i * 0.8f), snip);
+        }
+    }
 }
 
 void SimulationWorld::setLightParams(float intensity, float diffusion, float angleDeg) {
@@ -54,7 +63,7 @@ void SimulationWorld::seedRandomPopulation(int count) {
     std::uniform_real_distribution<float> distX(200.0f, m_config.worldWidth - 200.0f);
     std::uniform_real_distribution<float> distY(200.0f, m_config.worldHeight - 200.0f);
     std::uniform_real_distribution<float> distTrait(0.05f, 0.95f);
-    std::uniform_int_distribution<int> distSpec(0, 2);
+    std::uniform_int_distribution<int> distSpec(0, 3);
 
     for (int i = 0; i < count; ++i) {
         float x = distX(m_rng);
@@ -64,11 +73,12 @@ void SimulationWorld::seedRandomPopulation(int count) {
 
         float r = 0.2f, g = 0.8f, b = 0.4f;
         if (spec == CellSpecialization::FLAGELLUM) {
-            r = 0.85f; g = 0.80f; b = 0.25f; // Жёлтовато-золотой жгутик
+            r = 0.85f; g = 0.80f; b = 0.25f;
         } else if (spec == CellSpecialization::SENSOR) {
-            r = 0.35f; g = 0.75f; b = 0.95f; // Голубой сенсор
+            r = 0.35f; g = 0.75f; b = 0.95f;
+        } else if (spec == CellSpecialization::PREDATOR) {
+            r = 0.95f; g = 0.22f; b = 0.28f;
         } else {
-            // Фотосинтез против Защиты: 10% защиты = 90% фотосинтеза
             float photo = 1.0f - hard;
             r = 0.2f + hard * 0.6f;
             g = 0.2f + photo * 0.75f;
@@ -78,6 +88,7 @@ void SimulationWorld::seedRandomPopulation(int count) {
         int32_t idx = spawnCell(x, y, 13.0f, hard, 0.0f, 0.0f, r, g, b, 100 + i, spec);
         if (idx != -1) {
             m_cells[idx].brain.initRandom(m_rng);
+            m_cells[idx].toxinLevel = (spec == CellSpecialization::PREDATOR) ? 0.05f : (distTrait(m_rng) * 0.4f);
         }
     }
 }
@@ -131,15 +142,18 @@ int32_t SimulationWorld::spawnCell(float x, float y, float radius, float hardnes
     c.maxAtp = 90.0f + c.radius * 2.0f;
     c.age = 0.0f;
     c.viralLoad = 0.0f;
+    c.toxinLevel = 0.1f;
 
-    // Взаимосвязь Защиты и Фотосинтеза
     if (c.spec == CellSpecialization::METABOLIC_ARMORED) {
         c.photoRatio = 1.0f - c.hardness;
         c.absorbRatio = 0.4f;
     } else if (c.spec == CellSpecialization::FLAGELLUM) {
         c.photoRatio = 0.1f;
         c.absorbRatio = 0.5f;
-    } else { // SENSOR
+    } else if (c.spec == CellSpecialization::PREDATOR) {
+        c.photoRatio = 0.05f;
+        c.absorbRatio = 0.3f;
+    } else {
         c.photoRatio = 0.2f;
         c.absorbRatio = 0.6f;
     }
@@ -205,11 +219,27 @@ void SimulationWorld::spawnVirus(float x, float y, float vx, float vy, const flo
             v.posY = y;
             v.velX = vx;
             v.velY = vy;
-            v.life = 15.0f; // Живут 15 секунд
+            v.life = 22.0f;
             for (int k = 0; k < 4; ++k) v.geneSnippet[k] = geneSnippet[k];
             m_activeVirusCount++;
             return;
         }
+    }
+}
+
+void SimulationWorld::triggerOutbreak() {
+    float cx = m_config.worldWidth * 0.5f;
+    float cy = m_config.worldHeight * 0.5f;
+    if (m_selectedCellId >= 0 && m_selectedCellId < m_highWaterCell && m_cells[m_selectedCellId].active) {
+        cx = m_cells[m_selectedCellId].posX;
+        cy = m_cells[m_selectedCellId].posY;
+        m_cells[m_selectedCellId].viralLoad = 0.85f;
+    }
+
+    float snip[4] = { 0.8f, -0.6f, 0.4f, -0.2f };
+    for (int i = 0; i < 20; ++i) {
+        float ang = (i * 3.14159265f * 2.0f) / 20.0f;
+        spawnVirus(cx, cy, std::cos(ang) * 55.0f, std::sin(ang) * 55.0f, snip);
     }
 }
 
@@ -227,8 +257,8 @@ int32_t SimulationWorld::divideCell(int32_t parentIdx, bool attachWithBone) {
 
     CellSpecialization childSpec = p.spec;
     std::uniform_real_distribution<float> chance(0.0f, 1.0f);
-    if (chance(m_rng) < 0.15f) { // Мутация специализации
-        childSpec = static_cast<CellSpecialization>(std::uniform_int_distribution<int>(0, 2)(m_rng));
+    if (chance(m_rng) < 0.15f) {
+        childSpec = static_cast<CellSpecialization>(std::uniform_int_distribution<int>(0, 3)(m_rng));
     }
 
     int32_t dIdx = spawnCell(daughterX, daughterY, p.radius, p.hardness, 0.0f, 0.0f, p.r, p.g, p.b, p.organismId, childSpec);
@@ -243,6 +273,7 @@ int32_t SimulationWorld::divideCell(int32_t parentIdx, bool attachWithBone) {
 
     std::uniform_real_distribution<float> mut(-0.04f, 0.04f);
     d.hardness = std::clamp(p.hardness + mut(m_rng), 0.05f, 0.95f);
+    d.toxinLevel = std::clamp(p.toxinLevel + mut(m_rng), 0.0f, 1.0f);
 
     if (d.spec == CellSpecialization::METABOLIC_ARMORED) {
         d.photoRatio = 1.0f - d.hardness;
@@ -251,6 +282,8 @@ int32_t SimulationWorld::divideCell(int32_t parentIdx, bool attachWithBone) {
         d.b = std::clamp(0.3f + d.hardness * 0.3f, 0.1f, 1.0f);
     } else if (d.spec == CellSpecialization::FLAGELLUM) {
         d.r = 0.85f; d.g = 0.80f; d.b = 0.25f;
+    } else if (d.spec == CellSpecialization::PREDATOR) {
+        d.r = 0.95f; d.g = 0.22f; d.b = 0.28f;
     } else {
         d.r = 0.35f; d.g = 0.75f; d.b = 0.95f;
     }
@@ -273,15 +306,13 @@ void SimulationWorld::destroyCell(int32_t cellIdx) {
         m_selectedCellId = -1;
     }
 
-    // Выброс органики и минералов в сетку
     int32_t gIdx = m_grid.idx(c.posX, c.posY);
     m_grid.organics[gIdx] += c.organics * 0.4f + c.atp * 0.05f;
     m_grid.calcium[gIdx] += c.calcium * 0.4f;
     m_grid.sodium[gIdx] += c.sodium * 0.4f;
     m_grid.nitrogen[gIdx] += c.nitrogen * 0.4f;
 
-    // При разрушении сильно заражённой клетки вылетают вирусы
-    if (m_config.enableViruses && c.viralLoad > 0.4f) {
+    if (m_config.enableViruses && c.viralLoad > 0.3f) {
         for (int k = 0; k < 3; ++k) {
             float ang = static_cast<float>(k) * 2.094f + c.amoebaPhase;
             float vx = std::cos(ang) * 45.0f;
@@ -320,14 +351,146 @@ void SimulationWorld::spawnCollisionTest() {
     for (int i = 0; i < 5; ++i) {
         int32_t sc = spawnCell(cx + 80 + i * 28, cy + (i % 2 ? 15.0f : -15.0f),
                                15.0f, 0.12f, -30.0f, 0.0f, 0.95f, 0.4f, 0.35f, 11,
-                               (i == 0) ? CellSpecialization::FLAGELLUM : CellSpecialization::METABOLIC_ARMORED);
+                               (i == 0) ? CellSpecialization::PREDATOR : CellSpecialization::METABOLIC_ARMORED);
         if (prev != -1) spawnBone(prev, sc, BoneType::SOFT, 0.4f);
         prev = sc;
     }
 }
 
+int32_t SimulationWorld::saveOrganismFromCell(int32_t cellId, const char* name) {
+    if (cellId < 0 || cellId >= m_highWaterCell || !m_cells[cellId].active) return -1;
+    int32_t targetOrgId = m_cells[cellId].organismId;
+
+    std::vector<int32_t> orgCellIndices;
+    float rootX = m_cells[cellId].posX;
+    float rootY = m_cells[cellId].posY;
+
+    for (int i = 0; i < m_highWaterCell; ++i) {
+        if (m_cells[i].active && m_cells[i].organismId == targetOrgId) {
+            orgCellIndices.push_back(i);
+        }
+    }
+
+    if (orgCellIndices.empty()) return -1;
+
+    SavedOrganism org;
+    org.name = (name && name[0] != '\0') ? name : ("Organism_" + std::to_string(m_savedOrganisms.size() + 1));
+
+    for (int32_t idx : orgCellIndices) {
+        const Cell& c = m_cells[idx];
+        SavedCellBlueprint b;
+        b.relX = c.posX - rootX;
+        b.relY = c.posY - rootY;
+        b.radius = c.radius;
+        b.hardness = c.hardness;
+        b.photoRatio = c.photoRatio;
+        b.toxinLevel = c.toxinLevel;
+        b.r = c.r; b.g = c.g; b.b = c.b;
+        b.spec = static_cast<int32_t>(c.spec);
+        b.brain = c.brain;
+        org.cells.push_back(b);
+    }
+
+    for (int bIdx = 0; bIdx < m_highWaterBone; ++bIdx) {
+        const BoneConstraint& b = m_bones[bIdx];
+        if (!b.active) continue;
+
+        auto itA = std::find(orgCellIndices.begin(), orgCellIndices.end(), b.cellA);
+        auto itB = std::find(orgCellIndices.begin(), orgCellIndices.end(), b.cellB);
+        if (itA != orgCellIndices.end() && itB != orgCellIndices.end()) {
+            SavedBoneBlueprint sb;
+            sb.idxA = static_cast<int32_t>(std::distance(orgCellIndices.begin(), itA));
+            sb.idxB = static_cast<int32_t>(std::distance(orgCellIndices.begin(), itB));
+            sb.type = static_cast<int32_t>(b.type);
+            sb.stiffness = b.stiffness;
+            org.bones.push_back(sb);
+        }
+    }
+
+    m_savedOrganisms.push_back(org);
+    return static_cast<int32_t>(m_savedOrganisms.size() - 1);
+}
+
+bool SimulationWorld::spawnSavedOrganism(int32_t blueprintIdx, float atX, float atY) {
+    if (blueprintIdx < 0 || blueprintIdx >= static_cast<int32_t>(m_savedOrganisms.size())) return false;
+    const SavedOrganism& org = m_savedOrganisms[blueprintIdx];
+
+    int32_t newOrgId = 20000 + static_cast<int32_t>(m_tickCounter % 50000);
+    std::vector<int32_t> spawnedIndices;
+
+    for (const auto& b : org.cells) {
+        float x = atX + b.relX;
+        float y = atY + b.relY;
+        int32_t idx = spawnCell(x, y, b.radius, b.hardness, 0.0f, 0.0f, b.r, b.g, b.b, newOrgId, static_cast<CellSpecialization>(b.spec));
+        if (idx != -1) {
+            m_cells[idx].photoRatio = b.photoRatio;
+            m_cells[idx].toxinLevel = b.toxinLevel;
+            m_cells[idx].brain = b.brain;
+            spawnedIndices.push_back(idx);
+        } else {
+            spawnedIndices.push_back(-1);
+        }
+    }
+
+    for (const auto& b : org.bones) {
+        if (b.idxA >= 0 && b.idxA < static_cast<int32_t>(spawnedIndices.size()) &&
+            b.idxB >= 0 && b.idxB < static_cast<int32_t>(spawnedIndices.size())) {
+            int32_t idA = spawnedIndices[b.idxA];
+            int32_t idB = spawnedIndices[b.idxB];
+            if (idA != -1 && idB != -1) {
+                spawnBone(idA, idB, static_cast<BoneType>(b.type), b.stiffness);
+            }
+        }
+    }
+    return true;
+}
+
+void SimulationWorld::getEcosystemStats(int32_t& outMetabolic, int32_t& outFlagellum, int32_t& outSensor, int32_t& outPredator,
+                                        float& outAvgAge, int32_t& outMaxGen) const {
+    outMetabolic = 0;
+    outFlagellum = 0;
+    outSensor = 0;
+    outPredator = 0;
+    outAvgAge = 0.0f;
+    outMaxGen = 1;
+
+    float ageSum = 0.0f;
+    int count = 0;
+
+    for (int i = 0; i < m_highWaterCell; ++i) {
+        const Cell& c = m_cells[i];
+        if (!c.active) continue;
+
+        count++;
+        ageSum += c.age;
+        if (c.generation > outMaxGen) outMaxGen = c.generation;
+
+        switch (c.spec) {
+            case CellSpecialization::METABOLIC_ARMORED: outMetabolic++; break;
+            case CellSpecialization::FLAGELLUM: outFlagellum++; break;
+            case CellSpecialization::SENSOR: outSensor++; break;
+            case CellSpecialization::PREDATOR: outPredator++; break;
+        }
+    }
+
+    if (count > 0) outAvgAge = ageSum / static_cast<float>(count);
+}
+
 void SimulationWorld::updateViruses(float dt) {
     if (!m_config.enableViruses) return;
+
+    // Спонтанное появление вируса при высокой плотности популяции
+    if ((m_tickCounter % 450) == 0 && m_activeCellCount > 80 && m_activeVirusCount < 250) {
+        std::uniform_int_distribution<int32_t> distIdx(0, std::max(0, m_highWaterCell - 1));
+        for (int tries = 0; tries < 10; ++tries) {
+            int32_t ci = distIdx(m_rng);
+            if (m_cells[ci].active) {
+                float snip[4] = { m_cells[ci].brain.w1[0], -m_cells[ci].brain.w1[1], 0.5f, -0.4f };
+                spawnVirus(m_cells[ci].posX, m_cells[ci].posY, 30.0f, 30.0f, snip);
+                break;
+            }
+        }
+    }
 
     for (int i = 0; i < MAX_VIRUSES; ++i) {
         VirusParticle& v = m_viruses[i];
@@ -345,7 +508,6 @@ void SimulationWorld::updateViruses(float dt) {
         v.velX *= 0.98f;
         v.velY *= 0.98f;
 
-        // Поиск контакта с клеткой для заражения
         int32_t gx = std::clamp(static_cast<int32_t>(v.posX / m_spatialCellSize), 0, m_spatialCols - 1);
         int32_t gy = std::clamp(static_cast<int32_t>(v.posY / m_spatialCellSize), 0, m_spatialRows - 1);
         int32_t bucket = gy * m_spatialCols + gx;
@@ -357,8 +519,8 @@ void SimulationWorld::updateViruses(float dt) {
                 float dx = c.posX - v.posX;
                 float dy = c.posY - v.posY;
                 if (dx * dx + dy * dy < (c.radius + 4.0f) * (c.radius + 4.0f)) {
-                    // Заражение: перенос гена и повышение вирусной нагрузки
-                    c.viralLoad += 0.35f;
+                    float defFactor = std::max(0.2f, 1.0f - c.toxinLevel * 0.7f);
+                    c.viralLoad += 0.35f * defFactor;
                     c.brain.w1[0] = v.geneSnippet[0];
                     c.brain.w1[1] = v.geneSnippet[1];
                     c.brain.w2[0] = v.geneSnippet[2];
@@ -384,7 +546,6 @@ void SimulationWorld::updateBiologyAndBrains(float dt) {
         float localLight = m_grid.light[gIdx];
         float localOrg = m_grid.organics[gIdx];
 
-        // 1. Приход энергии: увязано с защитой и специализацией
         float photoEfficiency = c.photoRatio * 3.2f;
         float photoGain = localLight * photoEfficiency * dt;
 
@@ -394,16 +555,16 @@ void SimulationWorld::updateBiologyAndBrains(float dt) {
 
         c.atp += (photoGain + absorbGain);
 
-        // 2. Расход энергии: тяжелые панцири и жгутики тратят больше
         float specCost = (c.spec == CellSpecialization::FLAGELLUM) ? 0.35f :
-                         ((c.spec == CellSpecialization::SENSOR) ? 0.20f : 0.12f);
-        float baseCost = (0.30f + c.radius * 0.02f + c.hardness * 0.55f + specCost) * dt;
+                         ((c.spec == CellSpecialization::SENSOR) ? 0.20f :
+                         ((c.spec == CellSpecialization::PREDATOR) ? 0.40f : 0.12f));
+        float toxinCost = c.toxinLevel * 0.85f;
+        float baseCost = (0.30f + c.radius * 0.02f + c.hardness * 0.55f + specCost + toxinCost) * dt;
         c.atp -= baseCost;
 
-        // Повреждение от вирусов (при viralLoad >= 1.0 клетка разрушается)
         if (c.viralLoad > 0.0f) {
             c.atp -= c.viralLoad * 1.2f * dt;
-            c.viralLoad += dt * 0.03f; // Вирус размножается
+            c.viralLoad += dt * 0.03f;
             if (c.viralLoad >= 1.0f) {
                 destroyCell(i);
                 continue;
@@ -417,14 +578,12 @@ void SimulationWorld::updateBiologyAndBrains(float dt) {
 
         c.atp = std::min(c.atp, c.maxAtp);
 
-        // 3. Вычисление входов нейросети
         float inputs[BRAIN_INPUTS];
         inputs[0] = c.atp / c.maxAtp;
         inputs[1] = localLight;
         inputs[2] = std::clamp(localOrg * 0.2f, 0.0f, 1.0f);
         inputs[3] = m_grid.calcium[gIdx] * 0.2f;
 
-        // Дальность восприятия: сенсорные клетки чувствуют пищу дальше
         int senseDist = (c.spec == CellSpecialization::SENSOR) ? 3 : 1;
         int rIdx = std::min((int)m_grid.organics.size() - 1, gIdx + senseDist);
         int uIdx = std::min((int)m_grid.organics.size() - 1, gIdx + m_grid.cols * senseDist);
@@ -435,8 +594,8 @@ void SimulationWorld::updateBiologyAndBrains(float dt) {
 
         c.brain.evaluate(inputs);
 
-        // 4. Движение: строго ограничено (Пункт 3: жгутики двигают сильнее, обычные - плавно)
-        float maxThrust = (c.spec == CellSpecialization::FLAGELLUM) ? 8.5f : 3.2f;
+        float maxThrust = (c.spec == CellSpecialization::FLAGELLUM) ? 8.5f :
+                          ((c.spec == CellSpecialization::PREDATOR) ? 5.5f : 3.2f);
         float thrust = (c.brain.outputs[0] + 1.0f) * 0.5f * maxThrust;
         float turn = c.brain.outputs[1] * 2.0f * dt;
         float divideTrigger = c.brain.outputs[2];
@@ -450,7 +609,6 @@ void SimulationWorld::updateBiologyAndBrains(float dt) {
             c.posY += std::sin(c.angle) * thrust * dt;
         }
 
-        // Автоматическое деление при изобилии энергии
         if ((divideTrigger > 0.5f || c.atp > c.maxAtp * 0.88f) && c.atp > 60.0f) {
             divideCell(i, attachMode > 0.0f);
         }
@@ -461,7 +619,6 @@ void SimulationWorld::updatePhysicsPBD(float dt) {
     if (dt <= 0.00001f) return;
     m_lastDt = dt;
 
-    // Сильное демпфирование для подавления гиперскорости одноклеточных
     float damping = 0.94f;
     float gravity = (m_config.mode == WorldMode::TERRARIUM) ? m_config.gravityY * 15.0f : 0.0f;
 
@@ -472,9 +629,9 @@ void SimulationWorld::updatePhysicsPBD(float dt) {
         float vx = (c.posX - c.prevX) * damping;
         float vy = (c.posY - c.prevY) * damping;
 
-        // Жесткий скоростной лимит (Speed Clamp)
         float vSq = vx * vx + vy * vy;
-        float maxSpeedPerTick = (c.spec == CellSpecialization::FLAGELLUM) ? 4.0f : 2.0f;
+        float maxSpeedPerTick = (c.spec == CellSpecialization::FLAGELLUM) ? 4.0f :
+                                ((c.spec == CellSpecialization::PREDATOR) ? 2.8f : 2.0f);
         if (vSq > maxSpeedPerTick * maxSpeedPerTick) {
             float v = std::sqrt(vSq);
             vx = (vx / v) * maxSpeedPerTick;
@@ -585,7 +742,6 @@ void SimulationWorld::solveCollisions(float dt) {
 
                             bool sameOrg = (cA.organismId == cB.organismId);
 
-                            // Пункт 2: Отталкивание клеток одного организма (чуть мягче, 0.35 против 0.50)
                             if (sameOrg) {
                                 float softFactor = 0.35f;
                                 float factorA = (cA.invMass / sumInv) * softFactor;
@@ -595,7 +751,29 @@ void SimulationWorld::solveCollisions(float dt) {
                                 cB.posX += dx * overlap * factorB;
                                 cB.posY += dy * overlap * factorB;
                             } else {
-                                // Чужой организм: полноценное отталкивание и расчет урона/разрушения
+                                bool predA = (cA.spec == CellSpecialization::PREDATOR);
+                                bool predB = (cB.spec == CellSpecialization::PREDATOR);
+
+                                if (predA || predB) {
+                                    Cell& hunter = predA ? cA : cB;
+                                    Cell& prey = predA ? cB : cA;
+
+                                    float biteRate = 18.0f * dt;
+                                    float stolenAtp = std::min(prey.atp, biteRate);
+                                    prey.atp -= stolenAtp;
+
+                                    float toxDmg = prey.toxinLevel * 25.0f * (1.0f - hunter.hardness * 0.7f) * dt;
+                                    hunter.atp -= toxDmg;
+                                    hunter.atp = std::min(hunter.maxAtp, hunter.atp + stolenAtp * 0.75f);
+
+                                    if (prey.atp <= 0.0f) {
+                                        destroyCell(predA ? j : i);
+                                        if (!cA.active) break;
+                                        j = nextJ;
+                                        continue;
+                                    }
+                                }
+
                                 float normX = dx / dist;
                                 float normY = dy / dist;
 
