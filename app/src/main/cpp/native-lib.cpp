@@ -93,7 +93,7 @@ Java_com_evolution_sim_NativeBridge_getSelectedCellDetails(JNIEnv* env, jobject 
     const Cell& c = cells[id];
     if (!c.active) return nullptr;
 
-    jfloat details[12];
+    jfloat details[14];
     details[0] = static_cast<jfloat>(c.id);
     details[1] = static_cast<jfloat>(c.organismId);
     details[2] = static_cast<jfloat>(c.generation);
@@ -106,9 +106,11 @@ Java_com_evolution_sim_NativeBridge_getSelectedCellDetails(JNIEnv* env, jobject 
     details[9] = c.posX;
     details[10] = c.posY;
     details[11] = c.radius;
+    details[12] = static_cast<jfloat>(static_cast<int32_t>(c.spec));
+    details[13] = c.viralLoad;
 
-    jfloatArray res = env->NewFloatArray(12);
-    env->SetFloatArrayRegion(res, 0, 12, details);
+    jfloatArray res = env->NewFloatArray(14);
+    env->SetFloatArrayRegion(res, 0, 14, details);
     return res;
 }
 
@@ -131,14 +133,15 @@ Java_com_evolution_sim_NativeBridge_spawnCollisionTest(JNIEnv* env, jobject /* t
 JNIEXPORT jintArray JNICALL
 Java_com_evolution_sim_NativeBridge_getTelemetry(JNIEnv* env, jobject /* this */) {
     std::lock_guard<std::mutex> lock(g_simMutex);
-    jint vals[3] = {0, 0, 0};
+    jint vals[4] = {0, 0, 0, 0};
     if (g_world) {
         vals[0] = g_world->getActiveCellCount();
         vals[1] = g_world->getActiveBoneCount();
         vals[2] = static_cast<jint>(g_world->getCurrentTick() & 0x7FFFFFFF);
+        vals[3] = g_world->getActiveVirusCount();
     }
-    jintArray arr = env->NewIntArray(3);
-    env->SetIntArrayRegion(arr, 0, 3, vals);
+    jintArray arr = env->NewIntArray(4);
+    env->SetIntArrayRegion(arr, 0, 4, vals);
     return arr;
 }
 
