@@ -272,7 +272,7 @@ Java_com_evolution_sim_NativeBridge_loadWorldFromFile(JNIEnv* env, jobject /* th
 JNIEXPORT jfloatArray JNICALL
 Java_com_evolution_sim_NativeBridge_getWorldInfo(JNIEnv* env, jobject /* this */) {
     std::lock_guard<std::mutex> lock(g_simMutex);
-    jfloat info[5] = {3000f, 2000f, 1.0f, 0.35f, 270f};
+    jfloat info[5] = {3000.0f, 2000.0f, 1.0f, 0.35f, 270.0f};
     if (g_world) {
         const auto& cfg = g_world->getConfig();
         info[0] = cfg.worldWidth;
