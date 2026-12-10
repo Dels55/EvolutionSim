@@ -1,13 +1,18 @@
 package com.evolution.sim
 
+import android.content.Context
 import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -18,14 +23,84 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
+import java.io.File
 import java.util.Locale
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+
+data class CellTemplate(
+    val name: String,
+    val spec: Int,
+    val radius: Float,
+    val hardness: Float,
+    val photoRatio: Float,
+    val toxinLevel: Float,
+    val r: Float,
+    val g: Float,
+    val b: Float
+)
+
+data class EditorCell(
+    val id: Int,
+    var x: Float,
+    var y: Float,
+    var spec: Int,
+    var radius: Float,
+    var hardness: Float,
+    var photoRatio: Float,
+    var toxinLevel: Float,
+    var r: Float,
+    var g: Float,
+    var b: Float
+)
+
+data class EditorBone(
+    val idxA: Int,
+    val idxB: Int,
+    val type: Int
+)
+
+fun loadCellTemplates(context: Context): List<CellTemplate> {
+    val f = File(context.filesDir, "cell_templates.txt")
+    if (!f.exists()) return emptyList()
+    return f.readLines().mapNotNull { line ->
+        val parts = line.split("|")
+        if (parts.size < 9) return@mapNotNull null
+        try {
+            CellTemplate(
+                parts[0], parts[1].toInt(), parts[2].toFloat(), parts[3].toFloat(),
+                parts[4].toFloat(), parts[5].toFloat(), parts[6].toFloat(),
+                parts[7].toFloat(), parts[8].toFloat()
+            )
+        } catch (_: Exception) { null }
+    }
+}
+
+fun saveCellTemplates(context: Context, list: List<CellTemplate>) {
+    val f = File(context.filesDir, "cell_templates.txt")
+    f.writeText(list.joinToString("\n") {
+        "${it.name.replace("|", "_")}|${it.spec}|${it.radius}|${it.hardness}|${it.photoRatio}|${it.toxinLevel}|${it.r}|${it.g}|${it.b}"
+    })
+}
+
+fun getSavedWorlds(context: Context): List<File> {
+    val dir = File(context.filesDir, "saves")
+    if (!dir.exists()) return emptyList()
+    return dir.listFiles { f -> f.isFile && f.name.endsWith(".evoworld") }?.sortedByDescending { it.lastModified() } ?: emptyList()
+}
 
 class MainActivity : ComponentActivity() {
     private var isSimRunning by mutableStateOf(false)
@@ -40,15 +115,28 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 if (!isSimRunning) {
-                    StartConfigScreen(onStartSimulation = { w, h, step, maxCells, pher, prot, mode, prok, vir, lInt, lDiff, lAng ->
-                        worldW = w
-                        worldH = h
-                        initLightInt = lInt
-                        initLightDiff = lDiff
-                        initLightAng = lAng
-                        NativeBridge.initSimulation(w, h, step, maxCells, pher, prot, mode, prok, vir, lInt, lDiff, lAng)
-                        isSimRunning = true
-                    })
+                    StartConfigScreen(
+                        onStartSimulation = { w, h, step, maxCells, pher, prot, mode, prok, vir, lInt, lDiff, lAng ->
+                            worldW = w
+                            worldH = h
+                            initLightInt = lInt
+                            initLightDiff = lDiff
+                            initLightAng = lAng
+                            NativeBridge.initSimulation(w, h, step, maxCells, pher, prot, mode, prok, vir, lInt, lDiff, lAng)
+                            isSimRunning = true
+                        },
+                        onLoadWorld = { path ->
+                            if (NativeBridge.loadWorldFromFile(path)) {
+                                val info = NativeBridge.getWorldInfo()
+                                worldW = info[0]
+                                worldH = info[1]
+                                initLightInt = info[2]
+                                initLightDiff = info[3]
+                                initLightAng = info[4]
+                                isSimRunning = true
+                            }
+                        }
+                    )
                 } else {
                     SimulationScreen(
                         initialCamX = worldW * 0.5f,
@@ -70,8 +158,12 @@ fun StartConfigScreen(
         width: Float, height: Float, step: Float, maxCells: Int,
         pher: Int, prot: Int, mode: Int, prok: Boolean, vir: Boolean,
         lInt: Float, lDiff: Float, lAng: Float
-    ) -> Unit
+    ) -> Unit,
+    onLoadWorld: (String) -> Unit
 ) {
+    val context = LocalContext.current
+    var savedWorlds by remember { mutableStateOf(getSavedWorlds(context)) }
+
     var width by remember { mutableStateOf(3000f) }
     var height by remember { mutableStateOf(2000f) }
     var step by remember { mutableStateOf(25f) }
@@ -94,6 +186,47 @@ fun StartConfigScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text("Параметры мира и симуляции", style = MaterialTheme.typography.headlineMedium, color = Color.White)
+
+        if (savedWorlds.isNotEmpty()) {
+            Text("Загрузить сохранённый мир:", color = Color.Cyan, fontSize = 14.sp)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                itemsIndexed(savedWorlds) { _, file ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1D2332))) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = file.nameWithoutExtension,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                modifier = Modifier.clickable { onLoadWorld(file.absolutePath) }
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Button(
+                                onClick = { onLoadWorld(file.absolutePath) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.height(28.dp)
+                            ) {
+                                Text("Открыть", fontSize = 11.sp)
+                            }
+                            Spacer(Modifier.width(4.dp))
+                            TextButton(
+                                onClick = {
+                                    file.delete()
+                                    savedWorlds = getSavedWorlds(context)
+                                },
+                                contentPadding = PaddingValues(2.dp),
+                                modifier = Modifier.height(28.dp)
+                            ) {
+                                Text("✕", color = Color.Red, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(color = Color.DarkGray)
+        }
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(modifier = Modifier.weight(1f)) {
@@ -183,7 +316,7 @@ fun StartConfigScreen(
             },
             modifier = Modifier.fillMaxWidth().height(54.dp)
         ) {
-            Text("Создать и запустить мир")
+            Text("Создать и запустить новый мир")
         }
     }
 }
@@ -207,6 +340,86 @@ private fun specLabel(specCode: Int): String = when (specCode) {
     else -> "Метаболическая (Фото/Броня)"
 }
 
+private fun brushLabel(toolId: Int): String = when (toolId) {
+    0 -> "Камера"
+    1 -> "Органика"
+    2 -> "Кальций"
+    3 -> "Натрий"
+    4 -> "Кислород"
+    5 -> "Азот"
+    6 -> "Феромон"
+    7 -> "Белок"
+    8 -> "Нагрев (+°C)"
+    9 -> "Холод (-°C)"
+    10 -> "Ластик клеток"
+    11 -> "Стена/Земля"
+    12 -> "Подв. блок"
+    13 -> "Радиация"
+    14 -> "Ластик структур"
+    else -> "Кисть"
+}
+
+@Composable
+fun OrganismPreview(previewData: FloatArray?) {
+    Canvas(
+        modifier = Modifier
+            .size(44.dp)
+            .background(Color(0xFF0E121B), RoundedCornerShape(6.dp))
+    ) {
+        if (previewData == null || previewData.isEmpty()) return@Canvas
+        val cellCount = previewData[0].toInt()
+        if (cellCount <= 0) return@Canvas
+
+        var minX = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+
+        for (i in 0 until cellCount) {
+            val idx = 1 + i * 6
+            val x = previewData[idx]
+            val y = previewData[idx + 1]
+            val rad = previewData[idx + 2]
+            minX = min(minX, x - rad)
+            maxX = max(maxX, x + rad)
+            minY = min(minY, y - rad)
+            maxY = max(maxY, y + rad)
+        }
+
+        val span = max(1f, max(maxX - minX, maxY - minY))
+        val cx = (minX + maxX) * 0.5f
+        val cy = (minY + maxY) * 0.5f
+        val scale = (size.minDimension * 0.78f) / span
+        val center = Offset(size.width * 0.5f, size.height * 0.5f)
+
+        val boneOffset = 1 + cellCount * 6
+        if (boneOffset < previewData.size) {
+            val boneCount = previewData[boneOffset].toInt()
+            for (b in 0 until boneCount) {
+                val bi = boneOffset + 1 + b * 2
+                val idxA = previewData[bi].toInt()
+                val idxB = previewData[bi + 1].toInt()
+                if (idxA in 0 until cellCount && idxB in 0 until cellCount) {
+                    val ax = center.x + (previewData[1 + idxA * 6] - cx) * scale
+                    val ay = center.y - (previewData[1 + idxA * 6 + 1] - cy) * scale
+                    val bx = center.x + (previewData[1 + idxB * 6] - cx) * scale
+                    val by = center.y - (previewData[1 + idxB * 6 + 1] - cy) * scale
+                    drawLine(Color.LightGray, Offset(ax, ay), Offset(bx, by), strokeWidth = 1.5f)
+                }
+            }
+        }
+
+        for (i in 0 until cellCount) {
+            val idx = 1 + i * 6
+            val x = center.x + (previewData[idx] - cx) * scale
+            val y = center.y - (previewData[idx + 1] - cy) * scale
+            val r = max(2.2f, previewData[idx + 2] * scale)
+            val col = Color(previewData[idx + 3], previewData[idx + 4], previewData[idx + 5])
+            drawCircle(col, radius = r, center = Offset(x, y))
+        }
+    }
+}
+
 @Composable
 fun SimulationScreen(
     initialCamX: Float,
@@ -216,6 +429,7 @@ fun SimulationScreen(
     initialLightAng: Float,
     onBackToMenu: () -> Unit
 ) {
+    val context = LocalContext.current
     val isVisualMode = remember { mutableStateOf(true) }
     var targetTPS by remember { mutableStateOf(60f) }
     var timeScale by remember { mutableStateOf(1.0f) }
@@ -224,9 +438,23 @@ fun SimulationScreen(
     var showGraphicsDialog by remember { mutableStateOf(false) }
 
     var isBottomDrawerOpen by remember { mutableStateOf(false) }
+    var bottomTab by remember { mutableStateOf(0) } // 0 = Каталог, 1 = Кисти мира
     var savedNames by remember { mutableStateOf(arrayOf<String>()) }
+    var savedPreviews by remember { mutableStateOf<List<FloatArray?>>(emptyList()) }
     var saveNameInput by remember { mutableStateOf("") }
     var showSaveDialog by remember { mutableStateOf(false) }
+    var showSaveWorldDialog by remember { mutableStateOf(false) }
+    var worldSaveName by remember { mutableStateOf("MyWorld") }
+    var showOrgEditor by remember { mutableStateOf(false) }
+
+    // Параметры кисти
+    val activeBrush = remember { mutableStateOf(0) }
+    val brushRadius = remember { mutableStateOf(30f) }
+    val brushAmount = remember { mutableStateOf(1.5f) }
+    val brushChannel = remember { mutableStateOf(0) }
+    val brushMass = remember { mutableStateOf(20f) }
+    val brushRadPower = remember { mutableStateOf(2.0f) }
+    val brushHalfLife = remember { mutableStateOf(0f) } // 0 = вечное излучение
 
     var lightIntensity by remember { mutableStateOf(initialLightInt) }
     var lightDiffusion by remember { mutableStateOf(initialLightDiff) }
@@ -250,11 +478,17 @@ fun SimulationScreen(
     var camVelX by remember { mutableStateOf(0f) }
     var camVelY by remember { mutableStateOf(0f) }
 
+    fun refreshCatalog() {
+        val names = NativeBridge.getSavedOrganismNames()
+        savedNames = names
+        savedPreviews = names.indices.map { NativeBridge.getSavedOrganismPreview(it) }
+    }
+
     LaunchedEffect(Unit) {
         NativeBridge.setRenderSettings(qualityParticles, qualityEffects, qualityGlow)
-        savedNames = NativeBridge.getSavedOrganismNames()
+        refreshCatalog()
         while (true) {
-            if (!isFollowMode && (kotlin.math.abs(camVelX) > 0.1f || kotlin.math.abs(camVelY) > 0.1f)) {
+            if (!isFollowMode && (abs(camVelX) > 0.1f || abs(camVelY) > 0.1f)) {
                 camX.value -= camVelX / zoom.value
                 camY.value += camVelY / zoom.value
                 camVelX *= 0.85f
@@ -275,7 +509,7 @@ fun SimulationScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
-            factory = { context ->
+            factory = { ctx ->
                 var lastTouchX = 0f
                 var lastTouchY = 0f
                 var touchStartNs = 0L
@@ -284,7 +518,7 @@ fun SimulationScreen(
                 var frameCount = 0
                 var lastFpsCalcNs = System.nanoTime()
 
-                val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                val scaleDetector = ScaleGestureDetector(ctx, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
                     override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
                         isScaling = true
                         return true
@@ -300,7 +534,7 @@ fun SimulationScreen(
                     }
                 })
 
-                GLSurfaceView(context).apply {
+                GLSurfaceView(ctx).apply {
                     setEGLContextClientVersion(3)
                     setRenderer(object : GLSurfaceView.Renderer {
                         private var lastFrameNs = System.nanoTime()
@@ -340,6 +574,14 @@ fun SimulationScreen(
 
                     setOnTouchListener { v, event ->
                         scaleDetector.onTouchEvent(event)
+                        val tool = activeBrush.value
+
+                        fun toWorld(sx: Float, sy: Float): Pair<Float, Float> {
+                            val wx = camX.value + (sx - v.width * 0.5f) / zoom.value
+                            val wy = camY.value - (sy - v.height * 0.5f) / zoom.value
+                            return wx to wy
+                        }
+
                         when (event.actionMasked) {
                             MotionEvent.ACTION_DOWN -> {
                                 lastTouchX = event.x
@@ -347,6 +589,13 @@ fun SimulationScreen(
                                 camVelX = 0f
                                 camVelY = 0f
                                 touchStartNs = System.nanoTime()
+                                if (tool != 0 && event.pointerCount == 1) {
+                                    val (wx, wy) = toWorld(event.x, event.y)
+                                    NativeBridge.applyBrush(
+                                        tool, wx, wy, brushRadius.value, brushAmount.value,
+                                        brushChannel.value, brushMass.value, brushRadPower.value, brushHalfLife.value
+                                    )
+                                }
                             }
                             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
                                 val actionIdx = event.actionIndex
@@ -360,24 +609,29 @@ fun SimulationScreen(
                             }
                             MotionEvent.ACTION_UP -> {
                                 val elapsedMs = (System.nanoTime() - touchStartNs) / 1_000_000L
-                                if (!isScaling && elapsedMs < 220) {
-                                    val viewW = v.width.toFloat()
-                                    val viewH = v.height.toFloat()
-                                    val worldX = camX.value + (event.x - viewW * 0.5f) / zoom.value
-                                    val worldY = camY.value - (event.y - viewH * 0.5f) / zoom.value
-                                    NativeBridge.selectCellAt(worldX, worldY)
+                                if (tool == 0 && !isScaling && elapsedMs < 220) {
+                                    val (wx, wy) = toWorld(event.x, event.y)
+                                    NativeBridge.selectCellAt(wx, wy)
                                 }
                             }
                             MotionEvent.ACTION_MOVE -> {
                                 if (!isScaling && event.pointerCount == 1) {
-                                    val dx = event.x - lastTouchX
-                                    val dy = event.y - lastTouchY
-                                    if (kotlin.math.abs(dx) > 1.5f || kotlin.math.abs(dy) > 1.5f) {
-                                        isFollowMode = false
-                                        camX.value -= dx / zoom.value
-                                        camY.value += dy / zoom.value
-                                        camVelX = dx * 0.40f
-                                        camVelY = dy * 0.40f
+                                    if (tool != 0) {
+                                        val (wx, wy) = toWorld(event.x, event.y)
+                                        NativeBridge.applyBrush(
+                                            tool, wx, wy, brushRadius.value, brushAmount.value,
+                                            brushChannel.value, brushMass.value, brushRadPower.value, brushHalfLife.value
+                                        )
+                                    } else {
+                                        val dx = event.x - lastTouchX
+                                        val dy = event.y - lastTouchY
+                                        if (abs(dx) > 1.5f || abs(dy) > 1.5f) {
+                                            isFollowMode = false
+                                            camX.value -= dx / zoom.value
+                                            camY.value += dy / zoom.value
+                                            camVelX = dx * 0.40f
+                                            camVelY = dy * 0.40f
+                                        }
                                     }
                                     lastTouchX = event.x
                                     lastTouchY = event.y
@@ -391,6 +645,7 @@ fun SimulationScreen(
             modifier = Modifier.fillMaxSize()
         )
 
+        // Телеметрия
         Column(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -403,17 +658,18 @@ fun SimulationScreen(
                 fontSize = 12.sp
             )
             Text(
-                "Режим: ${if (isVisualMode.value) "Визуальный" else "Технический"} | Зум: ${String.format(Locale.US, "%.2f", zoom.value)}x",
+                "Режим: ${if (isVisualMode.value) "Визуальный" else "Технический"} | Зум: ${String.format(Locale.US, "%.2f", zoom.value)}x | Инструмент: ${brushLabel(activeBrush.value)}",
                 color = Color.LightGray,
                 fontSize = 11.sp
             )
         }
 
+        // Инспектор клетки
         selectedDetails?.let { d ->
             Card(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(start = 12.dp, bottom = if (isBottomDrawerOpen) 150.dp else 48.dp)
+                    .padding(start = 12.dp, bottom = if (isBottomDrawerOpen) 185.dp else 56.dp)
                     .width(270.dp),
                 shape = RoundedCornerShape(12.dp),
                 colors = CardDefaults.cardColors(containerColor = Color(0xDD141822))
@@ -473,6 +729,7 @@ fun SimulationScreen(
             }
         }
 
+        // Правая боковая панель
         Column(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -513,6 +770,14 @@ fun SimulationScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Настройки графики")
+                }
+
+                Button(
+                    onClick = { showSaveWorldDialog = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF285544)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Сохранить мир")
                 }
 
                 Button(
@@ -572,9 +837,13 @@ fun SimulationScreen(
                     lightAngle = it
                     NativeBridge.setLightParams(lightIntensity, lightDiffusion, lightAngle)
                 }, valueRange = 0f..360f)
+
+                // Нижний отступ, чтобы нижняя панель не перекрывала ползунки
+                Spacer(modifier = Modifier.height(110.dp))
             }
         }
 
+        // Нижняя выдвижная панель (Каталог организмов и Кисти Создателя)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -587,33 +856,156 @@ fun SimulationScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Каталог организмов (${savedNames.size})",
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    modifier = Modifier.clickable { isBottomDrawerOpen = !isBottomDrawerOpen }
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Button(
+                        onClick = { bottomTab = 0; isBottomDrawerOpen = true },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (bottomTab == 0 && isBottomDrawerOpen) MaterialTheme.colorScheme.primary else Color(0xFF283044)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Text("Существа (${savedNames.size})", fontSize = 11.sp)
+                    }
+                    Button(
+                        onClick = { bottomTab = 1; isBottomDrawerOpen = true },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (bottomTab == 1 && isBottomDrawerOpen) MaterialTheme.colorScheme.primary else Color(0xFF283044)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Text("Кисти мира", fontSize = 11.sp)
+                    }
+                    Button(
+                        onClick = { showOrgEditor = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A5A40)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Text("+ Конструктор", fontSize = 11.sp)
+                    }
+                }
                 TextButton(onClick = { isBottomDrawerOpen = !isBottomDrawerOpen }) {
                     Text(if (isBottomDrawerOpen) "Свернуть ▼" else "Открыть ▲", color = Color.Cyan, fontSize = 12.sp)
                 }
             }
 
             if (isBottomDrawerOpen) {
-                if (savedNames.isEmpty()) {
-                    Text("Нет сохранённых существ. Выберите клетку и нажмите «Сохранить».", color = Color.Gray, fontSize = 11.sp)
+                if (bottomTab == 0) {
+                    if (savedNames.isEmpty()) {
+                        Text("Нет сохранённых существ. Выберите клетку и нажмите «Сохранить» или откройте «+ Конструктор».", color = Color.Gray, fontSize = 11.sp, modifier = Modifier.padding(vertical = 8.dp))
+                    } else {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                        ) {
+                            itemsIndexed(savedNames) { index, name ->
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = Color(0xFF22293A)),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        OrganismPreview(savedPreviews.getOrNull(index))
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(name, color = Color.White, fontSize = 11.sp)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Button(
+                                                    onClick = { NativeBridge.spawnSavedOrganism(index, camX.value, camY.value) },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                    modifier = Modifier.height(26.dp)
+                                                ) {
+                                                    Text("Спавн", fontSize = 10.sp)
+                                                }
+                                                Button(
+                                                    onClick = {
+                                                        NativeBridge.deleteSavedOrganism(index)
+                                                        refreshCatalog()
+                                                    },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF772222)),
+                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                                    modifier = Modifier.height(26.dp)
+                                                ) {
+                                                    Text("Удалить", fontSize = 10.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 } else {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                    ) {
-                        itemsIndexed(savedNames) { index, name ->
-                            Button(
-                                onClick = {
-                                    NativeBridge.spawnSavedOrganism(index, camX.value, camY.value)
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2A3448))
+                    // Вкладка 1: Кисти мира
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(vertical = 4.dp)) {
+                        val tools = listOf(
+                            0 to "Камера", 1 to "Органика", 2 to "Кальций", 3 to "Натрий",
+                            4 to "Кислород", 5 to "Азот", 6 to "Феромон", 7 to "Белок",
+                            8 to "Нагрев", 9 to "Холод", 10 to "Ластик клеток",
+                            11 to "Стена", 12 to "Подв. блок", 13 to "Радиация", 14 to "Ластик структур"
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        ) {
+                            tools.forEach { (id, label) ->
+                                Button(
+                                    onClick = { activeBrush.value = id },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (activeBrush.value == id) MaterialTheme.colorScheme.primary else Color(0xFF2B3245)
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(28.dp)
+                                ) {
+                                    Text(label, fontSize = 10.sp)
+                                }
+                            }
+                        }
+                        if (activeBrush.value != 0) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("Спавн: $name", fontSize = 11.sp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Радиус: ${brushRadius.value.toInt()}", color = Color.LightGray, fontSize = 10.sp)
+                                    Slider(value = brushRadius.value, onValueChange = { brushRadius.value = it }, valueRange = 10f..120f)
+                                }
+                                when (activeBrush.value) {
+                                    6, 7 -> {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("Канал: ${brushChannel.value}", color = Color.LightGray, fontSize = 10.sp)
+                                            Slider(value = brushChannel.value.toFloat(), onValueChange = { brushChannel.value = it.toInt() }, valueRange = 0f..15f)
+                                        }
+                                    }
+                                    12 -> {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("Масса блока: ${brushMass.value.toInt()}", color = Color.LightGray, fontSize = 10.sp)
+                                            Slider(value = brushMass.value, onValueChange = { brushMass.value = it }, valueRange = 1f..100f)
+                                        }
+                                    }
+                                    13 -> {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("Мощность: ${String.format(Locale.US, "%.1f", brushRadPower.value)}", color = Color.Green, fontSize = 10.sp)
+                                            Slider(value = brushRadPower.value, onValueChange = { brushRadPower.value = it }, valueRange = 0.2f..10f)
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            val hlText = if (brushHalfLife.value <= 0.5f) "Вечно" else "${brushHalfLife.value.toInt()} с"
+                                            Text("Полураспад: $hlText", color = Color.Yellow, fontSize = 10.sp)
+                                            Slider(value = brushHalfLife.value, onValueChange = { brushHalfLife.value = it }, valueRange = 0f..180f)
+                                        }
+                                    }
+                                    else -> {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("Сила кисти: ${String.format(Locale.US, "%.1f", brushAmount.value)}", color = Color.LightGray, fontSize = 10.sp)
+                                            Slider(value = brushAmount.value, onValueChange = { brushAmount.value = it }, valueRange = 0.2f..10f)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -621,6 +1013,7 @@ fun SimulationScreen(
             }
         }
 
+        // Диалог сохранения организма
         if (showSaveDialog) {
             AlertDialog(
                 onDismissRequest = { showSaveDialog = false },
@@ -636,7 +1029,7 @@ fun SimulationScreen(
                     Button(onClick = {
                         selectedDetails?.let {
                             NativeBridge.saveOrganism(it[0].toInt(), saveNameInput)
-                            savedNames = NativeBridge.getSavedOrganismNames()
+                            refreshCatalog()
                         }
                         showSaveDialog = false
                     }) {
@@ -644,13 +1037,54 @@ fun SimulationScreen(
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showSaveDialog = false }) {
-                        Text("Отмена")
-                    }
+                    TextButton(onClick = { showSaveDialog = false }) { Text("Отмена") }
                 }
             )
         }
 
+        // Диалог сохранения мира
+        if (showSaveWorldDialog) {
+            AlertDialog(
+                onDismissRequest = { showSaveWorldDialog = false },
+                title = { Text("Сохранить мир") },
+                text = {
+                    OutlinedTextField(
+                        value = worldSaveName,
+                        onValueChange = { worldSaveName = it },
+                        label = { Text("Название файла сохранения") }
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        val dir = File(context.filesDir, "saves").apply { mkdirs() }
+                        val safeName = worldSaveName.replace(Regex("[^a-zA-Z0-9_\-а-яА-Я]"), "_").ifBlank { "World" }
+                        val file = File(dir, "$safeName.evoworld")
+                        NativeBridge.saveWorldToFile(file.absolutePath)
+                        showSaveWorldDialog = false
+                    }) {
+                        Text("Сохранить")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showSaveWorldDialog = false }) { Text("Отмена") }
+                }
+            )
+        }
+
+        // Конструктор организмов
+        if (showOrgEditor) {
+            OrganismEditorOverlay(
+                onClose = { showOrgEditor = false },
+                onSaved = {
+                    refreshCatalog()
+                    showOrgEditor = false
+                    isBottomDrawerOpen = true
+                    bottomTab = 0
+                }
+            )
+        }
+
+        // Диалог настроек графики
         if (showGraphicsDialog) {
             Box(
                 modifier = Modifier
@@ -725,5 +1159,404 @@ fun SimulationScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+fun OrganismEditorOverlay(
+    onClose: () -> Unit,
+    onSaved: () -> Unit
+) {
+    val context = LocalContext.current
+    var orgName by remember { mutableStateOf("MyCreature") }
+
+    // 0 = Добавить, 1 = Связать, 2 = Настроить, 3 = Удалить
+    var editorTool by remember { mutableStateOf(0) }
+    var bondType by remember { mutableStateOf(0) } // 0 = Кость, 1 = Мышца
+
+    val builtInTemplates = remember {
+        listOf(
+            CellTemplate("Метаб.", 0, 13f, 0.2f, 0.8f, 0.1f, 0.25f, 0.85f, 0.35f),
+            CellTemplate("Жгутик", 1, 13f, 0.2f, 0.1f, 0.05f, 0.85f, 0.80f, 0.25f),
+            CellTemplate("Сенсор", 2, 13f, 0.2f, 0.2f, 0.05f, 0.35f, 0.75f, 0.95f),
+            CellTemplate("Хищник", 3, 14f, 0.3f, 0.05f, 0.05f, 0.95f, 0.22f, 0.28f)
+        )
+    }
+    var customTemplates by remember { mutableStateOf(loadCellTemplates(context)) }
+    var activeTemplate by remember { mutableStateOf(builtInTemplates[0]) }
+
+    val cells = remember { mutableStateListOf<EditorCell>() }
+    val bones = remember { mutableStateListOf<EditorBone>() }
+    var nextCellId by remember { mutableStateOf(1) }
+
+    var linkSourceIdx by remember { mutableStateOf(-1) }
+    var selectedCellIdx by remember { mutableStateOf(-1) }
+    var showSaveCellDialog by remember { mutableStateOf(false) }
+    var cellTemplateName by remember { mutableStateOf("CustomCell") }
+
+    // Для пересчёта координат при изменении свойств клетки
+    var uiVersion by remember { mutableStateOf(0) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0E1118))
+            .padding(10.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Верхняя панель редактора
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Конструктор существа", color = Color.Cyan, fontSize = 16.sp)
+                OutlinedTextField(
+                    value = orgName,
+                    onValueChange = { orgName = it },
+                    modifier = Modifier.weight(1f).height(48.dp),
+                    singleLine = true
+                )
+                Button(
+                    onClick = {
+                        if (cells.isNotEmpty()) {
+                            val cx = cells.map { it.x }.average().toFloat()
+                            val cy = cells.map { it.y }.average().toFloat()
+                            val cellProps = FloatArray(cells.size * 10)
+                            cells.forEachIndexed { i, c ->
+                                val off = i * 10
+                                cellProps[off + 0] = (c.x - cx) * 0.5f
+                                cellProps[off + 1] = -(c.y - cy) * 0.5f
+                                cellProps[off + 2] = c.radius
+                                cellProps[off + 3] = c.hardness
+                                cellProps[off + 4] = c.photoRatio
+                                cellProps[off + 5] = c.toxinLevel
+                                cellProps[off + 6] = c.r
+                                cellProps[off + 7] = c.g
+                                cellProps[off + 8] = c.b
+                                cellProps[off + 9] = c.spec.toFloat()
+                            }
+                            val boneProps = IntArray(bones.size * 3)
+                            bones.forEachIndexed { i, b ->
+                                boneProps[i * 3 + 0] = b.idxA
+                                boneProps[i * 3 + 1] = b.idxB
+                                boneProps[i * 3 + 2] = b.type
+                            }
+                            NativeBridge.registerCustomOrganism(orgName, cellProps, cells.size, boneProps, bones.size)
+                            onSaved()
+                        }
+                    },
+                    enabled = cells.isNotEmpty()
+                ) {
+                    Text("Сохранить", fontSize = 12.sp)
+                }
+                TextButton(onClick = onClose) {
+                    Text("Закрыть", color = Color.Red, fontSize = 12.sp)
+                }
+            }
+
+            // Панель инструментов и шаблонов клеток
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf(0 to "+ Клетка", 1 to "Связь", 2 to "Настройка", 3 to "Удалить").forEach { (id, lbl) ->
+                    Button(
+                        onClick = { editorTool = id; linkSourceIdx = -1 },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (editorTool == id) MaterialTheme.colorScheme.primary else Color(0xFF242B3D)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Text(lbl, fontSize = 11.sp)
+                    }
+                }
+                Button(
+                    onClick = { bondType = if (bondType == 0) 1 else 0 },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B3550)),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.height(30.dp)
+                ) {
+                    Text(if (bondType == 0) "Связка: Кость" else "Связка: Мышца", fontSize = 11.sp)
+                }
+            }
+
+            // Палитра клеток (встроенные + сохранённые пользователем)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Клетки:", color = Color.Gray, fontSize = 11.sp)
+                builtInTemplates.forEach { tpl ->
+                    val isSel = (activeTemplate == tpl)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .background(if (isSel) Color(0xFF324A6D) else Color(0xFF1B202C), RoundedCornerShape(6.dp))
+                            .border(1.dp, Color(tpl.r, tpl.g, tpl.b), RoundedCornerShape(6.dp))
+                            .clickable { activeTemplate = tpl; editorTool = 0 }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(tpl.name, color = Color.White, fontSize = 11.sp)
+                    }
+                }
+                customTemplates.forEachIndexed { idx, tpl ->
+                    val isSel = (activeTemplate == tpl)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .background(if (isSel) Color(0xFF324A6D) else Color(0xFF1B202C), RoundedCornerShape(6.dp))
+                            .border(1.dp, Color(tpl.r, tpl.g, tpl.b), RoundedCornerShape(6.dp))
+                            .clickable { activeTemplate = tpl; editorTool = 0 }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    ) {
+                        Text(tpl.name, color = Color.Yellow, fontSize = 11.sp)
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "✕",
+                            color = Color.Red,
+                            fontSize = 11.sp,
+                            modifier = Modifier.clickable {
+                                customTemplates = customTemplates.toMutableList().apply { removeAt(idx) }
+                                saveCellTemplates(context, customTemplates)
+                            }
+                        )
+                    }
+                }
+            }
+
+            // Рабочая область + панель настройки клетки
+            Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Холст редактора
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .background(Color(0xFF080A10), RoundedCornerShape(8.dp))
+                        .border(1.dp, Color.DarkGray, RoundedCornerShape(8.dp))
+                ) {
+                    val v = uiVersion
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(editorTool, bondType, activeTemplate) {
+                                detectTapGestures { offset ->
+                                    val hitIdx = cells.indexOfFirst {
+                                        hypot(it.x - offset.x, it.y - offset.y) <= it.radius * 2.2f
+                                    }
+
+                                    when (editorTool) {
+                                        0 -> { // Добавить клетку
+                                            if (hitIdx == -1) {
+                                                cells.add(
+                                                    EditorCell(
+                                                        id = nextCellId++,
+                                                        x = offset.x,
+                                                        y = offset.y,
+                                                        spec = activeTemplate.spec,
+                                                        radius = activeTemplate.radius,
+                                                        hardness = activeTemplate.hardness,
+                                                        photoRatio = activeTemplate.photoRatio,
+                                                        toxinLevel = activeTemplate.toxinLevel,
+                                                        r = activeTemplate.r,
+                                                        g = activeTemplate.g,
+                                                        b = activeTemplate.b
+                                                    )
+                                                )
+                                                selectedCellIdx = cells.lastIndex
+                                            }
+                                        }
+                                        1 -> { // Связать
+                                            if (hitIdx != -1) {
+                                                if (linkSourceIdx == -1) {
+                                                    linkSourceIdx = hitIdx
+                                                } else if (linkSourceIdx != hitIdx) {
+                                                    val existing = bones.indexOfFirst {
+                                                        (it.idxA == linkSourceIdx && it.idxB == hitIdx) ||
+                                                        (it.idxB == linkSourceIdx && it.idxA == hitIdx)
+                                                    }
+                                                    if (existing != -1) {
+                                                        bones.removeAt(existing)
+                                                    } else {
+                                                        bones.add(EditorBone(linkSourceIdx, hitIdx, bondType))
+                                                    }
+                                                    linkSourceIdx = -1
+                                                } else {
+                                                    linkSourceIdx = -1
+                                                }
+                                            }
+                                        }
+                                        2 -> { // Настройка существующей клетки
+                                            selectedCellIdx = hitIdx
+                                        }
+                                        3 -> { // Удалить клетку
+                                            if (hitIdx != -1) {
+                                                bones.removeAll { it.idxA == hitIdx || it.idxB == hitIdx }
+                                                for (i in bones.indices) {
+                                                    val b = bones[i]
+                                                    bones[i] = b.copy(
+                                                        idxA = if (b.idxA > hitIdx) b.idxA - 1 else b.idxA,
+                                                        idxB = if (b.idxB > hitIdx) b.idxB - 1 else b.idxB
+                                                    )
+                                                }
+                                                cells.removeAt(hitIdx)
+                                                if (selectedCellIdx == hitIdx) selectedCellIdx = -1
+                                                else if (selectedCellIdx > hitIdx) selectedCellIdx--
+                                                if (linkSourceIdx == hitIdx) linkSourceIdx = -1
+                                                else if (linkSourceIdx > hitIdx) linkSourceIdx--
+                                            }
+                                        }
+                                    }
+                                    uiVersion++
+                                }
+                            }
+                    ) {
+                        @Suppress("UNUSED_EXPRESSION") v
+                        bones.forEach { b ->
+                            if (b.idxA in cells.indices && b.idxB in cells.indices) {
+                                val cA = cells[b.idxA]
+                                val cB = cells[b.idxB]
+                                drawLine(
+                                    color = if (b.type == 0) Color(0xFF99EEFF) else Color(0xFFFF9944),
+                                    start = Offset(cA.x, cA.y),
+                                    end = Offset(cB.x, cB.y),
+                                    strokeWidth = 5f
+                                )
+                            }
+                        }
+
+                        cells.forEachIndexed { idx, c ->
+                            val drawR = c.radius * 2.0f
+                            drawCircle(
+                                color = Color(c.r, c.g, c.b),
+                                radius = drawR,
+                                center = Offset(c.x, c.y)
+                            )
+                            if (idx == selectedCellIdx || idx == linkSourceIdx) {
+                                drawCircle(
+                                    color = if (idx == linkSourceIdx) Color.Cyan else Color.Yellow,
+                                    radius = drawR + 4f,
+                                    center = Offset(c.x, c.y),
+                                    style = Stroke(width = 3f)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Правая панель настройки выбранной клетки в редакторе
+                if (selectedCellIdx in cells.indices) {
+                    val cell = cells[selectedCellIdx]
+                    Column(
+                        modifier = Modifier
+                            .width(220.dp)
+                            .fillMaxHeight()
+                            .background(Color(0xFF171B26), RoundedCornerShape(8.dp))
+                            .padding(8.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text("Настройка клетки #${cell.id}", color = Color.Yellow, fontSize = 13.sp)
+                        Text("Тип: ${specLabel(cell.spec)}", color = Color.Cyan, fontSize = 11.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf(0 to "Мет", 1 to "Жг", 2 to "Сен", 3 to "Хищ").forEach { (sp, nm) ->
+                                Button(
+                                    onClick = {
+                                        cell.spec = sp
+                                        when (sp) {
+                                            1 -> { cell.r = 0.85f; cell.g = 0.80f; cell.b = 0.25f; cell.photoRatio = 0.1f }
+                                            2 -> { cell.r = 0.35f; cell.g = 0.75f; cell.b = 0.95f; cell.photoRatio = 0.2f }
+                                            3 -> { cell.r = 0.95f; cell.g = 0.22f; cell.b = 0.28f; cell.photoRatio = 0.05f }
+                                            else -> {
+                                                cell.photoRatio = 1.0f - cell.hardness
+                                                cell.r = 0.2f + cell.hardness * 0.6f
+                                                cell.g = 0.2f + cell.photoRatio * 0.75f
+                                                cell.b = 0.3f + cell.hardness * 0.3f
+                                            }
+                                        }
+                                        uiVersion++
+                                    },
+                                    contentPadding = PaddingValues(2.dp),
+                                    modifier = Modifier.weight(1f).height(26.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (cell.spec == sp) MaterialTheme.colorScheme.primary else Color.DarkGray
+                                    )
+                                ) {
+                                    Text(nm, fontSize = 10.sp)
+                                }
+                            }
+                        }
+
+                        Text("Радиус: ${cell.radius.toInt()}", color = Color.LightGray, fontSize = 11.sp)
+                        Slider(value = cell.radius, onValueChange = { cell.radius = it; uiVersion++ }, valueRange = 8f..26f)
+
+                        Text("Защита: ${(cell.hardness * 100).toInt()}%", color = Color.LightGray, fontSize = 11.sp)
+                        Slider(value = cell.hardness, onValueChange = {
+                            cell.hardness = it
+                            if (cell.spec == 0) {
+                                cell.photoRatio = 1.0f - it
+                                cell.r = 0.2f + it * 0.6f
+                                cell.g = 0.2f + cell.photoRatio * 0.75f
+                                cell.b = 0.3f + it * 0.3f
+                            }
+                            uiVersion++
+                        }, valueRange = 0.05f..0.95f)
+
+                        if (cell.spec == 0) {
+                            Text("Фотосинтез: ${(cell.photoRatio * 100).toInt()}%", color = Color.Green, fontSize = 11.sp)
+                        }
+
+                        Text("Токсин: ${(cell.toxinLevel * 100).toInt()}%", color = Color.LightGray, fontSize = 11.sp)
+                        Slider(value = cell.toxinLevel, onValueChange = { cell.toxinLevel = it; uiVersion++ }, valueRange = 0f..1f)
+
+                        Button(
+                            onClick = {
+                                cellTemplateName = "Cell_${customTemplates.size + 1}"
+                                showSaveCellDialog = true
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF335577)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Сохранить шаблон", fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showSaveCellDialog && selectedCellIdx in cells.indices) {
+        val c = cells[selectedCellIdx]
+        AlertDialog(
+            onDismissRequest = { showSaveCellDialog = false },
+            title = { Text("Сохранить шаблон клетки") },
+            text = {
+                OutlinedTextField(
+                    value = cellTemplateName,
+                    onValueChange = { cellTemplateName = it },
+                    label = { Text("Название клетки") }
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val tpl = CellTemplate(
+                        cellTemplateName.ifBlank { "CustomCell" },
+                        c.spec, c.radius, c.hardness, c.photoRatio, c.toxinLevel, c.r, c.g, c.b
+                    )
+                    customTemplates = customTemplates + tpl
+                    saveCellTemplates(context, customTemplates)
+                    activeTemplate = tpl
+                    showSaveCellDialog = false
+                }) {
+                    Text("Сохранить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveCellDialog = false }) { Text("Отмена") }
+            }
+        )
     }
 }
