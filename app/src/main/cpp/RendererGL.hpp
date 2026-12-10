@@ -44,6 +44,10 @@ private:
 
     std::vector<float> m_geomBuffer;
     std::vector<float> m_colorBuffer;
+    std::vector<float> m_structGeomBuffer;
+    std::vector<float> m_structColorBuffer;
+    std::vector<float> m_radGeomBuffer;
+    std::vector<float> m_radColorBuffer;
     std::vector<float> m_lineBuffer;
     std::vector<float> m_partBuffer;
     std::vector<uint8_t> m_texPixels;
