@@ -54,7 +54,7 @@ void main() {
         }
     }
 
-    if (d > 0.84 && vSelected <= 0.5) {
+    if (d > 0.84 && vSelected <= 0.5 && uEffects >= 0) {
         col = mix(col, col * 1.25 + vec3(0.08), 0.5);
     }
 
@@ -340,6 +340,7 @@ void RendererGL::render(const SimulationWorld& world, bool visualMode, float zoo
     const WorldConfig& cfg = world.getConfig();
     const SubstanceGrid& grid = world.getGrid();
 
+    // 1. Сетка веществ и температуры
     if (grid.cols > 0 && grid.rows > 0) {
         size_t total = static_cast<size_t>(grid.cols) * grid.rows;
         m_texPixels.resize(total * 4);
@@ -349,10 +350,15 @@ void RendererGL::render(const SimulationWorld& world, bool visualMode, float zoo
             float org = std::tanh(grid.organics[i] * 0.05f);
             float calc = std::tanh(grid.calcium[i] * 0.05f);
             float prot = (grid.numProteins > 0) ? std::tanh(grid.proteins[i] * 0.08f) : 0.0f;
+            float pher = (grid.numPheromones > 0) ? std::tanh(grid.pheromones[i] * 0.08f) : 0.0f;
+            float temp = grid.temperature[i];
 
-            float r = (0.04f + prot * 0.6f + calc * 0.3f) * l;
-            float g = (0.07f + org * 0.60f + calc * 0.25f) * l;
-            float b = (0.14f + calc * 0.5f + prot * 0.3f) * l;
+            float heatTint = std::clamp((temp - 25.0f) / 60.0f, 0.0f, 0.5f);
+            float coldTint = std::clamp((15.0f - temp) / 15.0f, 0.0f, 0.4f);
+
+            float r = (0.04f + prot * 0.6f + calc * 0.3f + pher * 0.25f + heatTint) * l;
+            float g = (0.07f + org * 0.60f + calc * 0.25f + pher * 0.15f) * l;
+            float b = (0.14f + calc * 0.5f + prot * 0.3f + coldTint) * l;
 
             m_texPixels[i * 4 + 0] = static_cast<uint8_t>(std::clamp(r, 0.0f, 0.92f) * 255.0f);
             m_texPixels[i * 4 + 1] = static_cast<uint8_t>(std::clamp(g, 0.0f, 0.92f) * 255.0f);
@@ -379,6 +385,71 @@ void RendererGL::render(const SimulationWorld& world, bool visualMode, float zoo
         glDrawArrays(GL_TRIANGLES, 0, 6);
     }
 
+    // 1.5 Радиоактивные очаги (свечение под клетками)
+    const WorldStructure* structs = world.getStructures();
+    int32_t maxStruct = world.getMaxUsedStructureIndex();
+    m_radGeomBuffer.clear();
+    m_radColorBuffer.clear();
+    m_structGeomBuffer.clear();
+    m_structColorBuffer.clear();
+    int32_t radCount = 0;
+    int32_t solidStructCount = 0;
+
+    for (int i = 0; i < maxStruct; ++i) {
+        const WorldStructure& s = structs[i];
+        if (!s.active) continue;
+        if (s.type == StructureType::RADIOACTIVE) {
+            float currPower = s.radPower;
+            if (s.halfLife > 0.01f) {
+                currPower *= std::pow(0.5f, s.age / s.halfLife);
+            }
+            float intensity = std::clamp(currPower * 0.4f, 0.25f, 1.0f);
+            m_radGeomBuffer.push_back(s.posX);
+            m_radGeomBuffer.push_back(s.posY);
+            m_radGeomBuffer.push_back(s.radius * 2.0f);
+            m_radGeomBuffer.push_back(s.radius * 2.0f);
+            m_radColorBuffer.push_back(0.35f);
+            m_radColorBuffer.push_back(1.0f);
+            m_radColorBuffer.push_back(0.15f);
+            m_radColorBuffer.push_back(intensity * 0.45f);
+            radCount++;
+        } else {
+            m_structGeomBuffer.push_back(s.posX);
+            m_structGeomBuffer.push_back(s.posY);
+            m_structGeomBuffer.push_back(s.radius);
+            m_structGeomBuffer.push_back(s.radius);
+            if (s.type == StructureType::WALL) {
+                m_structColorBuffer.push_back(0.32f);
+                m_structColorBuffer.push_back(0.35f);
+                m_structColorBuffer.push_back(0.40f);
+                m_structColorBuffer.push_back(1.0f);
+            } else { // MOVABLE
+                m_structColorBuffer.push_back(0.65f);
+                m_structColorBuffer.push_back(0.48f);
+                m_structColorBuffer.push_back(0.28f);
+                m_structColorBuffer.push_back(1.0f);
+            }
+            solidStructCount++;
+        }
+    }
+
+    if (radCount > 0) {
+        glUseProgram(m_cellProgram);
+        glUniform2f(glGetUniformLocation(m_cellProgram, "uScreenSize"), static_cast<float>(m_viewportWidth), static_cast<float>(m_viewportHeight));
+        glUniform2f(glGetUniformLocation(m_cellProgram, "uCameraPos"), camX, camY);
+        glUniform1f(glGetUniformLocation(m_cellProgram, "uZoom"), zoomLevel);
+        glUniform1i(glGetUniformLocation(m_cellProgram, "uEffects"), 0);
+        glUniform1i(glGetUniformLocation(m_cellProgram, "uGlow"), 2);
+
+        glBindVertexArray(m_cellVao);
+        glBindBuffer(GL_ARRAY_BUFFER, m_instanceGeomVbo);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, m_radGeomBuffer.size() * sizeof(float), m_radGeomBuffer.data());
+        glBindBuffer(GL_ARRAY_BUFFER, m_instanceColorVbo);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, m_radColorBuffer.size() * sizeof(float), m_radColorBuffer.data());
+        glDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 26, radCount);
+    }
+
+    // 2. Частицы взвеси и вирусы
     if (m_viewportWidth > 0 && m_viewportHeight > 0) {
         m_partBuffer.clear();
         float halfW = (m_viewportWidth * 0.5f) / zoomLevel;
@@ -457,6 +528,7 @@ void RendererGL::render(const SimulationWorld& world, bool visualMode, float zoo
         }
     }
 
+    // 3. Кости
     const Cell* cells = world.getCells();
     const BoneConstraint* bones = world.getBones();
     int32_t maxBone = world.getMaxUsedBoneIndex();
@@ -494,6 +566,24 @@ void RendererGL::render(const SimulationWorld& world, bool visualMode, float zoo
         glDrawArrays(GL_LINES, 0, lineVertexCount);
     }
 
+    // 4. Стены и подвижные структуры
+    if (solidStructCount > 0) {
+        glUseProgram(m_cellProgram);
+        glUniform2f(glGetUniformLocation(m_cellProgram, "uScreenSize"), static_cast<float>(m_viewportWidth), static_cast<float>(m_viewportHeight));
+        glUniform2f(glGetUniformLocation(m_cellProgram, "uCameraPos"), camX, camY);
+        glUniform1f(glGetUniformLocation(m_cellProgram, "uZoom"), zoomLevel);
+        glUniform1i(glGetUniformLocation(m_cellProgram, "uEffects"), 0);
+        glUniform1i(glGetUniformLocation(m_cellProgram, "uGlow"), 0);
+
+        glBindVertexArray(m_cellVao);
+        glBindBuffer(GL_ARRAY_BUFFER, m_instanceGeomVbo);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, m_structGeomBuffer.size() * sizeof(float), m_structGeomBuffer.data());
+        glBindBuffer(GL_ARRAY_BUFFER, m_instanceColorVbo);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, m_structColorBuffer.size() * sizeof(float), m_structColorBuffer.data());
+        glDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 26, solidStructCount);
+    }
+
+    // 5. Клетки
     int32_t maxCell = world.getMaxUsedCellIndex();
     int32_t selectedId = world.getSelectedCellId();
     m_geomBuffer.clear();
