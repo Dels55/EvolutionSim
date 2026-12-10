@@ -1057,7 +1057,7 @@ fun SimulationScreen(
                 confirmButton = {
                     Button(onClick = {
                         val dir = File(context.filesDir, "saves").apply { mkdirs() }
-                        val safeName = worldSaveName.replace(Regex("[^a-zA-Z0-9_\-а-яА-Я]"), "_").ifBlank { "World" }
+                        val safeName = worldSaveName.replace(Regex("[^a-zA-Z0-9_а-яА-Я-]"), "_").ifBlank { "World" }
                         val file = File(dir, "$safeName.evoworld")
                         NativeBridge.saveWorldToFile(file.absolutePath)
                         showSaveWorldDialog = false
