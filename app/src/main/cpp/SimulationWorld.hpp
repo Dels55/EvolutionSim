@@ -9,6 +9,7 @@
 constexpr int32_t MAX_CELLS = 10000;
 constexpr int32_t MAX_BONES = 20000;
 constexpr int32_t MAX_VIRUSES = 2000;
+constexpr int32_t MAX_STRUCTURES = 3000;
 constexpr int32_t SPATIAL_MAX_DIM = 200;
 constexpr int32_t SPATIAL_BUCKETS = SPATIAL_MAX_DIM * SPATIAL_MAX_DIM;
 
@@ -33,6 +34,30 @@ enum class CellSpecialization : int32_t {
     PREDATOR          = 3
 };
 
+enum class StructureType : int32_t {
+    WALL        = 0,
+    MOVABLE     = 1,
+    RADIOACTIVE = 2
+};
+
+enum class BrushTool : int32_t {
+    NONE             = 0,
+    ORGANICS         = 1,
+    CALCIUM          = 2,
+    SODIUM           = 3,
+    OXYGEN           = 4,
+    NITROGEN         = 5,
+    PHEROMONE        = 6,
+    PROTEIN          = 7,
+    TEMP_HEAT        = 8,
+    TEMP_COOL        = 9,
+    CELL_ERASER      = 10,
+    WALL             = 11,
+    MOVABLE_STRUCT   = 12,
+    RADIOACTIVE      = 13,
+    STRUCTURE_ERASER = 14
+};
+
 struct CellBrain {
     float w1[BRAIN_INPUTS * BRAIN_HIDDEN];
     float w2[BRAIN_HIDDEN * BRAIN_OUTPUTS];
@@ -45,9 +70,9 @@ struct CellBrain {
         for (int i = 0; i < BRAIN_HIDDEN * BRAIN_OUTPUTS; ++i) w2[i] = dist(rng);
     }
 
-    void mutate(std::mt19937& rng, float rate = 0.08f) {
+    void mutate(std::mt19937& rng, float rate = 0.08f, float amplitude = 0.35f) {
         std::uniform_real_distribution<float> chance(0.0f, 1.0f);
-        std::uniform_real_distribution<float> delta(-0.35f, 0.35f);
+        std::uniform_real_distribution<float> delta(-amplitude, amplitude);
         for (int i = 0; i < BRAIN_INPUTS * BRAIN_HIDDEN; ++i) {
             if (chance(rng) < rate) w1[i] = std::clamp(w1[i] + delta(rng), -2.0f, 2.0f);
         }
@@ -136,6 +161,21 @@ struct VirusParticle {
     float geneSnippet[4];
 };
 
+struct WorldStructure {
+    bool active = false;
+    StructureType type = StructureType::WALL;
+    float posX = 0.0f;
+    float posY = 0.0f;
+    float prevX = 0.0f;
+    float prevY = 0.0f;
+    float radius = 25.0f;
+    float mass = 20.0f;
+    float invMass = 0.0f;
+    float radPower = 1.0f;
+    float halfLife = 0.0f; // <= 0.0f -> вечное излучение
+    float age = 0.0f;
+};
+
 struct SavedCellBlueprint {
     float relX;
     float relY;
@@ -190,6 +230,7 @@ struct SubstanceGrid {
     std::vector<float> sodium;
     std::vector<float> oxygen;
     std::vector<float> nitrogen;
+    std::vector<float> temperature;
 
     std::vector<float> pheromones;
     std::vector<float> proteins;
@@ -209,6 +250,7 @@ struct SubstanceGrid {
         sodium.assign(total, 0.04f);
         oxygen.assign(total, 0.6f);
         nitrogen.assign(total, 0.2f);
+        temperature.assign(total, 20.0f);
 
         pheromones.assign(total * pherCount, 0.0f);
         proteins.assign(total * protCount, 0.0f);
@@ -253,6 +295,9 @@ public:
     const VirusParticle* getViruses() const { return m_viruses; }
     int32_t getActiveVirusCount() const { return m_activeVirusCount; }
 
+    const WorldStructure* getStructures() const { return m_structures; }
+    int32_t getMaxUsedStructureIndex() const { return m_highWaterStruct; }
+
     const WorldConfig& getConfig() const { return m_config; }
     const SubstanceGrid& getGrid() const { return m_grid; }
     uint64_t getCurrentTick() const { return m_tickCounter; }
@@ -266,10 +311,23 @@ public:
     void spawnVirus(float x, float y, float vx, float vy, const float* geneSnippet);
     void triggerOutbreak();
 
+    // Кисти Создателя
+    void applyBrush(int32_t toolId, float x, float y, float radius, float amount,
+                    int32_t channelIdx, float mass, float radPower, float halfLife);
+    int32_t spawnStructure(StructureType type, float x, float y, float radius, float mass, float radPower, float halfLife);
+
+    // Каталог организмов и конструктор
     int32_t saveOrganismFromCell(int32_t cellId, const char* name);
+    int32_t registerCustomOrganism(const char* name, const float* cellProps, int32_t cellCount,
+                                   const int32_t* boneProps, int32_t boneCount);
+    bool deleteSavedOrganism(int32_t idx);
     bool spawnSavedOrganism(int32_t blueprintIdx, float atX, float atY);
     int32_t getSavedOrganismsCount() const { return static_cast<int32_t>(m_savedOrganisms.size()); }
     const std::vector<SavedOrganism>& getSavedOrganisms() const { return m_savedOrganisms; }
+
+    // Сохранение и загрузка мира
+    bool saveToFile(const char* path) const;
+    bool loadFromFile(const char* path);
 
     void getEcosystemStats(int32_t& outMetabolic, int32_t& outFlagellum, int32_t& outSensor, int32_t& outPredator,
                            float& outAvgAge, int32_t& outMaxGen) const;
@@ -296,6 +354,9 @@ private:
     VirusParticle m_viruses[MAX_VIRUSES];
     int32_t m_activeVirusCount = 0;
 
+    WorldStructure m_structures[MAX_STRUCTURES];
+    int32_t m_highWaterStruct = 0;
+
     std::vector<SavedOrganism> m_savedOrganisms;
 
     int32_t m_spatialHead[SPATIAL_BUCKETS];
@@ -310,9 +371,12 @@ private:
     void solveConstraints();
     void buildSpatialGrid();
     void solveCollisions(float dt);
+    void solveStructureCollisions();
+    void updateStructuresAndRadiation(float dt);
     void updateSubstancesAndLight(float dt);
     void updateBiologyAndBrains(float dt);
     void updateViruses(float dt);
     void diffuseField(float* data, float rate, float decay);
+    void diffuseTemperature(float rate);
     int32_t getOrganismCellCount(int32_t orgId) const;
 };
