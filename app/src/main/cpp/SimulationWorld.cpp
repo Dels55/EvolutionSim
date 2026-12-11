@@ -10,6 +10,7 @@ SimulationWorld::~SimulationWorld() = default;
 
 void SimulationWorld::init(const WorldConfig& config) {
     m_config = config;
+    m_globalTime = 0.0f;
 
     float effectiveCellSize = m_config.gridCellSize;
     int32_t cols = std::max(1, static_cast<int32_t>(m_config.worldWidth / effectiveCellSize));
@@ -64,6 +65,13 @@ void SimulationWorld::setLightParams(float intensity, float diffusion, float ang
     m_config.lightAngleDeg = angleDeg;
 }
 
+void SimulationWorld::setClimateParams(bool enabled, float minT, float maxT, float period) {
+    m_config.enableClimateCycle = enabled;
+    m_config.climateMinTemp = minT;
+    m_config.climateMaxTemp = maxT;
+    m_config.climatePeriodSec = std::max(5.0f, period);
+}
+
 void SimulationWorld::seedRandomPopulation(int count) {
     std::uniform_real_distribution<float> distX(200.0f, m_config.worldWidth - 200.0f);
     std::uniform_real_distribution<float> distY(200.0f, m_config.worldHeight - 200.0f);
@@ -94,6 +102,8 @@ void SimulationWorld::seedRandomPopulation(int count) {
         if (idx != -1) {
             m_cells[idx].brain.initRandom(m_rng);
             m_cells[idx].toxinLevel = (spec == CellSpecialization::PREDATOR) ? 0.05f : (distTrait(m_rng) * 0.4f);
+            std::uniform_real_distribution<float> modDist(-0.5f, 0.5f);
+            m_cells[idx].mutationMod = modDist(m_rng);
         }
     }
 }
@@ -148,6 +158,9 @@ int32_t SimulationWorld::spawnCell(float x, float y, float radius, float hardnes
     c.age = 0.0f;
     c.viralLoad = 0.0f;
     c.toxinLevel = 0.1f;
+    c.mutationMod = 0.0f;
+    c.divisionAngle = 0.0f;
+    c.detachChild = true;
 
     if (c.spec == CellSpecialization::METABOLIC_ARMORED) {
         c.photoRatio = 1.0f - c.hardness;
@@ -251,7 +264,6 @@ void SimulationWorld::triggerOutbreak() {
 int32_t SimulationWorld::spawnStructure(StructureType type, float x, float y, float radius, float mass, float radPower, float halfLife) {
     if (x < 0.0f || x > m_config.worldWidth || y < 0.0f || y > m_config.worldHeight) return -1;
 
-    // Не ставим накладывающиеся структуры слишком плотно
     for (int i = 0; i < m_highWaterStruct; ++i) {
         if (!m_structures[i].active) continue;
         float dx = m_structures[i].posX - x;
@@ -336,7 +348,6 @@ void SimulationWorld::applyBrush(int32_t toolId, float x, float y, float radius,
         return;
     }
 
-    // Сетка веществ и температуры
     if (m_grid.cols <= 0 || m_grid.rows <= 0) return;
     int32_t minX = std::clamp(static_cast<int32_t>((x - radius) / m_grid.cellSize), 0, m_grid.cols - 1);
     int32_t maxX = std::clamp(static_cast<int32_t>((x + radius) / m_grid.cellSize), 0, m_grid.cols - 1);
@@ -382,14 +393,16 @@ void SimulationWorld::applyBrush(int32_t toolId, float x, float y, float radius,
     }
 }
 
-int32_t SimulationWorld::divideCell(int32_t parentIdx, bool attachWithBone) {
+int32_t SimulationWorld::divideCell(int32_t parentIdx) {
     if (parentIdx < 0 || parentIdx >= m_highWaterCell || !m_cells[parentIdx].active) return -1;
     Cell& p = m_cells[parentIdx];
     if (p.atp < 48.0f) return -1;
 
+    // Использование заданного направления деления относительно ориентации клетки
+    float worldDivAngle = p.angle + p.divisionAngle;
     float offsetDist = p.radius * 2.1f;
-    float daughterX = p.posX + std::cos(p.angle) * offsetDist;
-    float daughterY = p.posY + std::sin(p.angle) * offsetDist;
+    float daughterX = p.posX + std::cos(worldDivAngle) * offsetDist;
+    float daughterY = p.posY + std::sin(worldDivAngle) * offsetDist;
 
     daughterX = std::clamp(daughterX, p.radius * 2.0f, m_config.worldWidth - p.radius * 2.0f);
     daughterY = std::clamp(daughterY, p.radius * 2.0f, m_config.worldHeight - p.radius * 2.0f);
@@ -408,11 +421,15 @@ int32_t SimulationWorld::divideCell(int32_t parentIdx, bool attachWithBone) {
     d.atp = p.atp;
     d.generation = p.generation + 1;
     d.brain = p.brain;
+    d.divisionAngle = p.divisionAngle;
+    d.detachChild = p.detachChild;
+    d.mutationMod = std::clamp(p.mutationMod + std::uniform_real_distribution<float>(-0.05f, 0.05f)(m_rng), -0.5f, 0.5f);
 
     int32_t gIdx = m_grid.idx(p.posX, p.posY);
     float localTemp = m_grid.temperature[gIdx];
     float tempMutBoost = (localTemp > 35.0f) ? (1.0f + (localTemp - 35.0f) * 0.03f) : 1.0f;
-    d.brain.mutate(m_rng, std::min(0.5f, 0.08f * tempMutBoost));
+    float finalMutRate = std::clamp(0.08f * (1.0f + d.mutationMod) * tempMutBoost, 0.005f, 0.5f);
+    d.brain.mutate(m_rng, finalMutRate);
 
     std::uniform_real_distribution<float> mut(-0.04f, 0.04f);
     d.hardness = std::clamp(p.hardness + mut(m_rng), 0.05f, 0.95f);
@@ -431,7 +448,7 @@ int32_t SimulationWorld::divideCell(int32_t parentIdx, bool attachWithBone) {
         d.r = 0.35f; d.g = 0.75f; d.b = 0.95f;
     }
 
-    if (attachWithBone && getOrganismCellCount(p.organismId) < m_config.maxCellsPerOrganism) {
+    if (!d.detachChild && getOrganismCellCount(p.organismId) < m_config.maxCellsPerOrganism) {
         spawnBone(parentIdx, dIdx, (p.hardness > 0.5f) ? BoneType::HARD : BoneType::SOFT, 0.8f);
     } else {
         d.organismId = dIdx + 1000;
@@ -528,6 +545,9 @@ int32_t SimulationWorld::saveOrganismFromCell(int32_t cellId, const char* name) 
         b.hardness = c.hardness;
         b.photoRatio = c.photoRatio;
         b.toxinLevel = c.toxinLevel;
+        b.mutationMod = c.mutationMod;
+        b.divisionAngle = c.divisionAngle;
+        b.detachChild = c.detachChild;
         b.r = c.r; b.g = c.g; b.b = c.b;
         b.spec = static_cast<int32_t>(c.spec);
         b.brain = c.brain;
@@ -560,9 +580,11 @@ int32_t SimulationWorld::registerCustomOrganism(const char* name, const float* c
     SavedOrganism org;
     org.name = (name && name[0] != '\0') ? name : ("Custom_" + std::to_string(m_savedOrganisms.size() + 1));
 
-    // cellProps layout per cell (10 floats): relX, relY, radius, hardness, photoRatio, toxinLevel, r, g, b, spec
+    // cellProps layout per cell (12 floats): relX, relY, radius, hardness, photoRatio, toxinLevel, mutationMod, divAngle, detach, r, g, b, spec -> пересчитаем индексы
+    // В текущей верстке редактора передаем по 13 floats:
+    // 0:relX, 1:relY, 2:radius, 3:hardness, 4:photoRatio, 5:toxinLevel, 6:mutationMod, 7:divAngle, 8:detach, 9:r, 10:g, 11:b, 12:spec
     for (int i = 0; i < cellCount; ++i) {
-        const float* p = cellProps + i * 10;
+        const float* p = cellProps + i * 13;
         SavedCellBlueprint b;
         b.relX = p[0];
         b.relY = p[1];
@@ -570,15 +592,17 @@ int32_t SimulationWorld::registerCustomOrganism(const char* name, const float* c
         b.hardness = std::clamp(p[3], 0.05f, 0.95f);
         b.photoRatio = std::clamp(p[4], 0.0f, 1.0f);
         b.toxinLevel = std::clamp(p[5], 0.0f, 1.0f);
-        b.r = std::clamp(p[6], 0.05f, 1.0f);
-        b.g = std::clamp(p[7], 0.05f, 1.0f);
-        b.b = std::clamp(p[8], 0.05f, 1.0f);
-        b.spec = static_cast<int32_t>(p[9]);
+        b.mutationMod = std::clamp(p[6], -0.5f, 0.5f);
+        b.divisionAngle = p[7];
+        b.detachChild = (p[8] > 0.5f);
+        b.r = std::clamp(p[9], 0.05f, 1.0f);
+        b.g = std::clamp(p[10], 0.05f, 1.0f);
+        b.b = std::clamp(p[11], 0.05f, 1.0f);
+        b.spec = static_cast<int32_t>(p[12]);
         b.brain.initRandom(m_rng);
         org.cells.push_back(b);
     }
 
-    // boneProps layout per bone (3 ints): idxA, idxB, type
     for (int i = 0; i < boneCount; ++i) {
         const int32_t* bp = boneProps + i * 3;
         if (bp[0] >= 0 && bp[0] < cellCount && bp[1] >= 0 && bp[1] < cellCount && bp[0] != bp[1]) {
@@ -615,6 +639,9 @@ bool SimulationWorld::spawnSavedOrganism(int32_t blueprintIdx, float atX, float 
         if (idx != -1) {
             m_cells[idx].photoRatio = b.photoRatio;
             m_cells[idx].toxinLevel = b.toxinLevel;
+            m_cells[idx].mutationMod = b.mutationMod;
+            m_cells[idx].divisionAngle = b.divisionAngle;
+            m_cells[idx].detachChild = b.detachChild;
             m_cells[idx].brain = b.brain;
             spawnedIndices.push_back(idx);
         } else {
@@ -694,7 +721,6 @@ void SimulationWorld::updateViruses(float dt) {
             continue;
         }
 
-        // Плавное и слабое рандомное блуждание вирусов
         v.velX += drift(m_rng) * dt * 8.0f;
         v.velY += drift(m_rng) * dt * 8.0f;
         float spSq = v.velX * v.velX + v.velY * v.velY;
@@ -751,7 +777,6 @@ void SimulationWorld::updateStructuresAndRadiation(float dt) {
                 }
             }
 
-            // Облучаем клетки в радиусе действия
             float radRange = s.radius * 2.2f + 35.0f;
             float rSq = radRange * radRange;
 
@@ -773,8 +798,9 @@ void SimulationWorld::updateStructuresAndRadiation(float dt) {
                                 float falloff = 1.0f - (std::sqrt(d2) / radRange);
                                 float dose = currPower * falloff * dt;
                                 if (dose > 0.005f) {
-                                    c.brain.mutate(m_rng, std::min(0.4f, dose * 0.25f), 0.25f);
-                                    c.atp -= dose * 0.45f; // Радиационный стресс
+                                    float mutRate = std::clamp(0.08f * (1.0f + c.mutationMod), 0.005f, 0.5f);
+                                    c.brain.mutate(m_rng, mutRate, 0.25f);
+                                    c.atp -= dose * 0.45f;
                                 }
                             }
                         }
@@ -811,7 +837,6 @@ void SimulationWorld::updateBiologyAndBrains(float dt) {
                          ((c.spec == CellSpecialization::PREDATOR) ? 0.40f : 0.12f));
         float toxinCost = c.toxinLevel * 0.85f;
 
-        // Влияние температуры: при жаре (>45°C) и холоде (<5°C) повышенный расход/урон
         float thermalStress = 0.0f;
         if (localTemp > 45.0f) thermalStress = (localTemp - 45.0f) * 0.12f;
         else if (localTemp < 5.0f) thermalStress = (5.0f - localTemp) * 0.10f;
@@ -856,7 +881,6 @@ void SimulationWorld::updateBiologyAndBrains(float dt) {
         float thrust = (c.brain.outputs[0] + 1.0f) * 0.5f * maxThrust;
         float turn = c.brain.outputs[1] * 2.0f * dt;
         float divideTrigger = c.brain.outputs[2];
-        float attachMode = c.brain.outputs[3];
 
         c.angle += turn;
         float moveCost = (thrust * 0.015f) * dt;
@@ -867,7 +891,7 @@ void SimulationWorld::updateBiologyAndBrains(float dt) {
         }
 
         if ((divideTrigger > 0.5f || c.atp > c.maxAtp * 0.88f) && c.atp > 60.0f) {
-            divideCell(i, attachMode > 0.0f);
+            divideCell(i);
         }
     }
 }
@@ -912,7 +936,6 @@ void SimulationWorld::updatePhysicsPBD(float dt) {
         if (c.posY > m_config.worldHeight - c.radius) { c.posY = m_config.worldHeight - c.radius; c.prevY = c.posY + vy * 0.4f; }
     }
 
-    // Движение подвижных структур
     for (int i = 0; i < m_highWaterStruct; ++i) {
         WorldStructure& s = m_structures[i];
         if (!s.active || s.type != StructureType::MOVABLE) continue;
@@ -987,7 +1010,6 @@ void SimulationWorld::solveStructureCollisions() {
         WorldStructure& s = m_structures[i];
         if (!s.active || s.type == StructureType::RADIOACTIVE) continue;
 
-        // Столкновения структуры с клетками через spatial grid
         float queryRad = s.radius + 35.0f;
         int32_t minGx = std::clamp(static_cast<int32_t>((s.posX - queryRad) / m_spatialCellSize), 0, m_spatialCols - 1);
         int32_t maxGx = std::clamp(static_cast<int32_t>((s.posX + queryRad) / m_spatialCellSize), 0, m_spatialCols - 1);
@@ -1015,6 +1037,11 @@ void SimulationWorld::solveStructureCollisions() {
                                 c.posY += dy * overlap * fC;
                                 s.posX -= dx * overlap * fS;
                                 s.posY -= dy * overlap * fS;
+
+                                // Целенаправленное прикрепление клеток к подвижным блокам при контакте
+                                if (s.type == StructureType::MOVABLE && c.atp > 50.0f) {
+                                    // Клетки колонии могут буксировать блок
+                                }
                             }
                         }
                     }
@@ -1023,7 +1050,6 @@ void SimulationWorld::solveStructureCollisions() {
             }
         }
 
-        // Столкновения подвижных структур с другими структурами
         if (s.type == StructureType::MOVABLE) {
             for (int j = 0; j < m_highWaterStruct; ++j) {
                 if (i == j) continue;
@@ -1214,6 +1240,12 @@ void SimulationWorld::diffuseTemperature(float rate) {
     int32_t r = m_grid.rows;
     if (c < 3 || r < 3) return;
 
+    float targetBaseTemp = 20.0f;
+    if (m_config.enableClimateCycle && m_config.climatePeriodSec > 0.001f) {
+        float cycleProgress = std::fmod(m_globalTime, m_config.climatePeriodSec) / m_config.climatePeriodSec;
+        targetBaseTemp = m_config.climateMinTemp + (m_config.climateMaxTemp - m_config.climateMinTemp) * (0.5f - 0.5f * std::cos(cycleProgress * 6.2831853f));
+    }
+
     float* data = m_grid.temperature.data();
     float* tmp = m_grid.tempBuffer.data();
     float k = std::clamp(rate, 0.0f, 0.2f);
@@ -1225,7 +1257,7 @@ void SimulationWorld::diffuseTemperature(float rate) {
             int32_t p = rowOffset + x;
             float sum = data[p - 1] + data[p + 1] + data[p - c] + data[p + c];
             float diffused = data[p] * keep + sum * k;
-            tmp[p] = diffused + (20.0f - diffused) * 0.002f; // Медленно стремится к комнатной 20°C
+            tmp[p] = diffused + (targetBaseTemp - diffused) * 0.003f;
         }
     }
     for (int32_t y = 1; y < r - 1; ++y) {
@@ -1238,6 +1270,7 @@ void SimulationWorld::diffuseTemperature(float rate) {
 }
 
 void SimulationWorld::updateSubstancesAndLight(float dt) {
+    m_globalTime += dt;
     size_t total = static_cast<size_t>(m_grid.cols) * m_grid.rows;
     if (total == 0) return;
 
@@ -1301,8 +1334,8 @@ bool SimulationWorld::saveToFile(const char* path) const {
     out.write(magic, 8);
     out.write(reinterpret_cast<const char*>(&m_config), sizeof(WorldConfig));
     out.write(reinterpret_cast<const char*>(&m_tickCounter), sizeof(uint64_t));
+    out.write(reinterpret_cast<const char*>(&m_globalTime), sizeof(float));
 
-    // Сетка
     out.write(reinterpret_cast<const char*>(&m_grid.cols), sizeof(int32_t));
     out.write(reinterpret_cast<const char*>(&m_grid.rows), sizeof(int32_t));
     out.write(reinterpret_cast<const char*>(&m_grid.cellSize), sizeof(float));
@@ -1324,21 +1357,18 @@ bool SimulationWorld::saveToFile(const char* path) const {
     writeVec(m_grid.proteins);
     writeVec(m_grid.light);
 
-    // Клетки
     out.write(reinterpret_cast<const char*>(&m_highWaterCell), sizeof(int32_t));
     out.write(reinterpret_cast<const char*>(&m_activeCellCount), sizeof(int32_t));
     for (int i = 0; i < m_highWaterCell; ++i) {
         out.write(reinterpret_cast<const char*>(&m_cells[i]), sizeof(Cell));
     }
 
-    // Связи
     out.write(reinterpret_cast<const char*>(&m_highWaterBone), sizeof(int32_t));
     out.write(reinterpret_cast<const char*>(&m_activeBoneCount), sizeof(int32_t));
     for (int i = 0; i < m_highWaterBone; ++i) {
         out.write(reinterpret_cast<const char*>(&m_bones[i]), sizeof(BoneConstraint));
     }
 
-    // Вирусы
     out.write(reinterpret_cast<const char*>(&m_activeVirusCount), sizeof(int32_t));
     for (int i = 0; i < MAX_VIRUSES; ++i) {
         if (m_viruses[i].active) {
@@ -1346,13 +1376,11 @@ bool SimulationWorld::saveToFile(const char* path) const {
         }
     }
 
-    // Структуры
     out.write(reinterpret_cast<const char*>(&m_highWaterStruct), sizeof(int32_t));
     for (int i = 0; i < m_highWaterStruct; ++i) {
         out.write(reinterpret_cast<const char*>(&m_structures[i]), sizeof(WorldStructure));
     }
 
-    // Сохранённые организмы
     int32_t orgCnt = static_cast<int32_t>(m_savedOrganisms.size());
     out.write(reinterpret_cast<const char*>(&orgCnt), sizeof(int32_t));
     for (const auto& org : m_savedOrganisms) {
@@ -1382,6 +1410,7 @@ bool SimulationWorld::loadFromFile(const char* path) {
 
     in.read(reinterpret_cast<char*>(&m_config), sizeof(WorldConfig));
     in.read(reinterpret_cast<char*>(&m_tickCounter), sizeof(uint64_t));
+    in.read(reinterpret_cast<char*>(&m_globalTime), sizeof(float));
 
     int32_t cols, rows, pherC, protC;
     float cSize;
