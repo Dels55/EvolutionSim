@@ -62,6 +62,17 @@ Java_com_evolution_sim_NativeBridge_setLightParams(
 }
 
 JNIEXPORT void JNICALL
+Java_com_evolution_sim_NativeBridge_setClimateParams(
+    JNIEnv* env, jobject /* this */,
+    jboolean enabled, jfloat minT, jfloat maxT, jfloat period
+) {
+    std::lock_guard<std::mutex> lock(g_simMutex);
+    if (g_world) {
+        g_world->setClimateParams(enabled, minT, maxT, period);
+    }
+}
+
+JNIEXPORT void JNICALL
 Java_com_evolution_sim_NativeBridge_setRenderSettings(
     JNIEnv* env, jobject /* this */,
     jint qualityParticles, jint qualityEffects, jint qualityGlow
@@ -106,7 +117,7 @@ Java_com_evolution_sim_NativeBridge_getSelectedCellDetails(JNIEnv* env, jobject 
     const Cell& c = cells[id];
     if (!c.active) return nullptr;
 
-    jfloat details[15];
+    jfloat details[16];
     details[0] = static_cast<jfloat>(c.id);
     details[1] = static_cast<jfloat>(c.organismId);
     details[2] = static_cast<jfloat>(c.generation);
@@ -122,9 +133,10 @@ Java_com_evolution_sim_NativeBridge_getSelectedCellDetails(JNIEnv* env, jobject 
     details[12] = static_cast<jfloat>(static_cast<int32_t>(c.spec));
     details[13] = c.viralLoad;
     details[14] = c.toxinLevel;
+    details[15] = c.mutationMod;
 
-    jfloatArray res = env->NewFloatArray(15);
-    env->SetFloatArrayRegion(res, 0, 15, details);
+    jfloatArray res = env->NewFloatArray(16);
+    env->SetFloatArrayRegion(res, 0, 16, details);
     return res;
 }
 
