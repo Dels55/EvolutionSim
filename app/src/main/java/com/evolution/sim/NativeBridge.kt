@@ -22,6 +22,7 @@ object NativeBridge {
 
     external fun stepSimulation(dt: Float)
     external fun setLightParams(intensity: Float, diffusion: Float, angleDeg: Float)
+    external fun setClimateParams(enabled: Boolean, minT: Float, maxT: Float, period: Float)
     external fun setRenderSettings(qualityParticles: Int, qualityEffects: Int, qualityGlow: Int)
     external fun applyBrush(
         toolId: Int, x: Float, y: Float, radius: Float, amount: Float,
