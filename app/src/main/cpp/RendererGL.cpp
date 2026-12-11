@@ -340,7 +340,6 @@ void RendererGL::render(const SimulationWorld& world, bool visualMode, float zoo
     const WorldConfig& cfg = world.getConfig();
     const SubstanceGrid& grid = world.getGrid();
 
-    // 1. Сетка веществ и температуры
     if (grid.cols > 0 && grid.rows > 0) {
         size_t total = static_cast<size_t>(grid.cols) * grid.rows;
         m_texPixels.resize(total * 4);
@@ -385,7 +384,6 @@ void RendererGL::render(const SimulationWorld& world, bool visualMode, float zoo
         glDrawArrays(GL_TRIANGLES, 0, 6);
     }
 
-    // 1.5 Радиоактивные очаги (свечение под клетками)
     const WorldStructure* structs = world.getStructures();
     int32_t maxStruct = world.getMaxUsedStructureIndex();
     m_radGeomBuffer.clear();
@@ -423,7 +421,7 @@ void RendererGL::render(const SimulationWorld& world, bool visualMode, float zoo
                 m_structColorBuffer.push_back(0.35f);
                 m_structColorBuffer.push_back(0.40f);
                 m_structColorBuffer.push_back(1.0f);
-            } else { // MOVABLE
+            } else {
                 m_structColorBuffer.push_back(0.65f);
                 m_structColorBuffer.push_back(0.48f);
                 m_structColorBuffer.push_back(0.28f);
@@ -449,7 +447,6 @@ void RendererGL::render(const SimulationWorld& world, bool visualMode, float zoo
         glDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 26, radCount);
     }
 
-    // 2. Частицы взвеси и вирусы
     if (m_viewportWidth > 0 && m_viewportHeight > 0) {
         m_partBuffer.clear();
         float halfW = (m_viewportWidth * 0.5f) / zoomLevel;
@@ -528,7 +525,6 @@ void RendererGL::render(const SimulationWorld& world, bool visualMode, float zoo
         }
     }
 
-    // 3. Кости
     const Cell* cells = world.getCells();
     const BoneConstraint* bones = world.getBones();
     int32_t maxBone = world.getMaxUsedBoneIndex();
@@ -566,7 +562,6 @@ void RendererGL::render(const SimulationWorld& world, bool visualMode, float zoo
         glDrawArrays(GL_LINES, 0, lineVertexCount);
     }
 
-    // 4. Стены и подвижные структуры
     if (solidStructCount > 0) {
         glUseProgram(m_cellProgram);
         glUniform2f(glGetUniformLocation(m_cellProgram, "uScreenSize"), static_cast<float>(m_viewportWidth), static_cast<float>(m_viewportHeight));
@@ -583,7 +578,6 @@ void RendererGL::render(const SimulationWorld& world, bool visualMode, float zoo
         glDrawArraysInstanced(GL_TRIANGLE_FAN, 0, 26, solidStructCount);
     }
 
-    // 5. Клетки
     int32_t maxCell = world.getMaxUsedCellIndex();
     int32_t selectedId = world.getSelectedCellId();
     m_geomBuffer.clear();
