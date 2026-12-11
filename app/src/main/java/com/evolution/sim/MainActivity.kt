@@ -40,6 +40,8 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.cos
 
 data class CellTemplate(
     val name: String,
@@ -48,6 +50,9 @@ data class CellTemplate(
     val hardness: Float,
     val photoRatio: Float,
     val toxinLevel: Float,
+    val mutationMod: Float,
+    val divisionAngle: Float,
+    val detachChild: Boolean,
     val r: Float,
     val g: Float,
     val b: Float
@@ -62,6 +67,9 @@ data class EditorCell(
     var hardness: Float,
     var photoRatio: Float,
     var toxinLevel: Float,
+    var mutationMod: Float,
+    var divisionAngle: Float,
+    var detachChild: Boolean,
     var r: Float,
     var g: Float,
     var b: Float
@@ -78,12 +86,12 @@ fun loadCellTemplates(context: Context): List<CellTemplate> {
     if (!f.exists()) return emptyList()
     return f.readLines().mapNotNull { line ->
         val parts = line.split("|")
-        if (parts.size < 9) return@mapNotNull null
+        if (parts.size < 11) return@mapNotNull null
         try {
             CellTemplate(
                 parts[0], parts[1].toInt(), parts[2].toFloat(), parts[3].toFloat(),
-                parts[4].toFloat(), parts[5].toFloat(), parts[6].toFloat(),
-                parts[7].toFloat(), parts[8].toFloat()
+                parts[4].toFloat(), parts[5].toFloat(), parts[6].toFloat(), parts[7].toFloat(),
+                parts[8].toBoolean(), parts[9].toFloat(), parts[10].toFloat(), parts[11].toFloat()
             )
         } catch (_: Exception) { null }
     }
@@ -92,7 +100,7 @@ fun loadCellTemplates(context: Context): List<CellTemplate> {
 fun saveCellTemplates(context: Context, list: List<CellTemplate>) {
     val f = File(context.filesDir, "cell_templates.txt")
     f.writeText(list.joinToString("\n") {
-        "${it.name.replace("|", "_")}|${it.spec}|${it.radius}|${it.hardness}|${it.photoRatio}|${it.toxinLevel}|${it.r}|${it.g}|${it.b}"
+        "${it.name.replace("|", "_")}|${it.spec}|${it.radius}|${it.hardness}|${it.photoRatio}|${it.toxinLevel}|${it.mutationMod}|${it.divisionAngle}|${it.detachChild}|${it.r}|${it.g}|${it.b}"
     })
 }
 
@@ -438,7 +446,7 @@ fun SimulationScreen(
     var showGraphicsDialog by remember { mutableStateOf(false) }
 
     var isBottomDrawerOpen by remember { mutableStateOf(false) }
-    var bottomTab by remember { mutableStateOf(0) } // 0 = Каталог, 1 = Кисти мира
+    var bottomTab by remember { mutableStateOf(0) }
     var savedNames by remember { mutableStateOf(arrayOf<String>()) }
     var savedPreviews by remember { mutableStateOf<List<FloatArray?>>(emptyList()) }
     var saveNameInput by remember { mutableStateOf("") }
@@ -447,6 +455,12 @@ fun SimulationScreen(
     var worldSaveName by remember { mutableStateOf("MyWorld") }
     var showOrgEditor by remember { mutableStateOf(false) }
 
+    // Климатический цикл
+    var enableClimate by remember { mutableStateOf(false) }
+    var climateMinT by remember { mutableStateOf(10f) }
+    var climateMaxT by remember { mutableStateOf(45f) }
+    var climatePeriod by remember { mutableStateOf(120f) }
+
     // Параметры кисти
     val activeBrush = remember { mutableStateOf(0) }
     val brushRadius = remember { mutableStateOf(30f) }
@@ -454,7 +468,8 @@ fun SimulationScreen(
     val brushChannel = remember { mutableStateOf(0) }
     val brushMass = remember { mutableStateOf(20f) }
     val brushRadPower = remember { mutableStateOf(2.0f) }
-    val brushHalfLife = remember { mutableStateOf(0f) } // 0 = вечное излучение
+    val brushHalfLife = remember { mutableStateOf(0f) }
+    var currentTouchPos by remember { mutableStateOf<Offset?>(null) }
 
     var lightIntensity by remember { mutableStateOf(initialLightInt) }
     var lightDiffusion by remember { mutableStateOf(initialLightDiff) }
@@ -474,6 +489,14 @@ fun SimulationScreen(
     var telemetry by remember { mutableStateOf(intArrayOf(0, 0, 0, 0)) }
     var ecoStats by remember { mutableStateOf(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f)) }
     var selectedDetails by remember { mutableStateOf<FloatArray?>(null) }
+
+    // График экосистемы
+    var showChartDialog by remember { mutableStateOf(false) }
+    val chartHistory = remember { mutableStateOf(mutableListOf<FloatArray>()) }
+    var showMetricCells by remember { mutableStateOf(true) }
+    var showMetricPred by remember { mutableStateOf(true) }
+    var showMetricVir by remember { mutableStateOf(false) }
+    var showMetricAge by remember { mutableStateOf(false) }
 
     var camVelX by remember { mutableStateOf(0f) }
     var camVelY by remember { mutableStateOf(0f) }
@@ -497,13 +520,25 @@ fun SimulationScreen(
 
             telemetry = NativeBridge.getTelemetry()
             ecoStats = NativeBridge.getEcosystemStats()
+
+            // Накапливаем историю графика (до 120 точек)
+            val currentPoint = floatArrayOf(
+                telemetry[0].toFloat(), // Клетки
+                ecoStats[3].toFloat(),  // Хищники
+                telemetry[3].toFloat(), // Вирусы
+                ecoStats[4].toFloat()   // Возраст
+            )
+            val list = chartHistory.value
+            list.add(currentPoint)
+            if (list.size > 120) list.removeAt(0)
+
             val details = NativeBridge.getSelectedCellDetails()
             selectedDetails = details
             if (details != null && isFollowMode) {
                 camX.value = details[9]
                 camY.value = details[10]
             }
-            delay(16)
+            delay(1000) // обновление графика раз в секунду
         }
     }
 
@@ -589,6 +624,7 @@ fun SimulationScreen(
                                 camVelX = 0f
                                 camVelY = 0f
                                 touchStartNs = System.nanoTime()
+                                if (tool != 0) currentTouchPos = Offset(event.x, event.y)
                                 if (tool != 0 && event.pointerCount == 1) {
                                     val (wx, wy) = toWorld(event.x, event.y)
                                     NativeBridge.applyBrush(
@@ -608,6 +644,7 @@ fun SimulationScreen(
                                 }
                             }
                             MotionEvent.ACTION_UP -> {
+                                currentTouchPos = null
                                 val elapsedMs = (System.nanoTime() - touchStartNs) / 1_000_000L
                                 if (tool == 0 && !isScaling && elapsedMs < 220) {
                                     val (wx, wy) = toWorld(event.x, event.y)
@@ -615,6 +652,7 @@ fun SimulationScreen(
                                 }
                             }
                             MotionEvent.ACTION_MOVE -> {
+                                if (tool != 0) currentTouchPos = Offset(event.x, event.y)
                                 if (!isScaling && event.pointerCount == 1) {
                                     if (tool != 0) {
                                         val (wx, wy) = toWorld(event.x, event.y)
@@ -644,6 +682,20 @@ fun SimulationScreen(
             },
             modifier = Modifier.fillMaxSize()
         )
+
+        // Постоянный индикатор области кисти во время проведения пальцем
+        currentTouchPos?.let { pos ->
+            if (activeBrush.value != 0) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawCircle(
+                        color = Color.Cyan.copy(alpha = 0.5f),
+                        radius = brushRadius.value * zoom.value,
+                        center = pos,
+                        style = Stroke(width = 2.5f)
+                    )
+                }
+            }
+        }
 
         // Телеметрия
         Column(
@@ -698,6 +750,7 @@ fun SimulationScreen(
                         trackColor = Color.DarkGray
                     )
                     Text("Защита: ${(d[6]*100).toInt()}% | Токсин: ${(d[14]*100).toInt()}%", color = Color.LightGray, fontSize = 11.sp)
+                    Text("Мутаб.: ${(d[15] * 100).toInt()}%", color = Color.Magenta, fontSize = 11.sp)
                     if (d[13] > 0.05f) {
                         Text("Вирусная нагрузка: ${(d[13]*100).toInt()}%", color = Color.Red, fontSize = 11.sp)
                     }
@@ -773,6 +826,14 @@ fun SimulationScreen(
                 }
 
                 Button(
+                    onClick = { showChartDialog = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3A506B)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("График экосистемы")
+                }
+
+                Button(
                     onClick = { showSaveWorldDialog = true },
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF285544)),
                     modifier = Modifier.fillMaxWidth()
@@ -793,6 +854,37 @@ fun SimulationScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Тест удара (спавн)")
+                }
+
+                HorizontalDivider(color = Color.DarkGray)
+                Text("Климатический цикл:", color = Color.Yellow, fontSize = 12.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = enableClimate, onCheckedChange = {
+                        enableClimate = it
+                        NativeBridge.setClimateParams(enableClimate, climateMinT, climateMaxT, climatePeriod)
+                    })
+                    Text("Включить цикл", color = Color.White, fontSize = 11.sp)
+                }
+                if (enableClimate) {
+                    Text("Мин/Макс T: ${climateMinT.toInt()}°C .. ${climateMaxT.toInt()}°C", color = Color.LightGray, fontSize = 10.sp)
+                    RangeSlider(
+                        value = climateMinT..climateMaxT,
+                        onValueChange = { range ->
+                            climateMinT = range.start
+                            climateMaxT = range.endInclusive
+                            NativeBridge.setClimateParams(enableClimate, climateMinT, climateMaxT, climatePeriod)
+                        },
+                        valueRange = 0f..80f
+                    )
+                    Text("Период: ${climatePeriod.toInt()} с", color = Color.LightGray, fontSize = 10.sp)
+                    Slider(
+                        value = climatePeriod,
+                        onValueChange = {
+                            climatePeriod = it
+                            NativeBridge.setClimateParams(enableClimate, climateMinT, climateMaxT, climatePeriod)
+                        },
+                        valueRange = 20f..300f
+                    )
                 }
 
                 HorizontalDivider(color = Color.DarkGray)
@@ -838,12 +930,11 @@ fun SimulationScreen(
                     NativeBridge.setLightParams(lightIntensity, lightDiffusion, lightAngle)
                 }, valueRange = 0f..360f)
 
-                // Нижний отступ, чтобы нижняя панель не перекрывала ползунки
-                Spacer(modifier = Modifier.height(110.dp))
+                Spacer(modifier = Modifier.height(130.dp))
             }
         }
 
-        // Нижняя выдвижная панель (Каталог организмов и Кисти Создателя)
+        // Нижняя выдвижная панель
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -940,7 +1031,6 @@ fun SimulationScreen(
                         }
                     }
                 } else {
-                    // Вкладка 1: Кисти мира
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(vertical = 4.dp)) {
                         val tools = listOf(
                             0 to "Камера", 1 to "Органика", 2 to "Кальций", 3 to "Натрий",
@@ -1013,7 +1103,86 @@ fun SimulationScreen(
             }
         }
 
-        // Диалог сохранения организма
+        // Диалог графика экосистемы
+        if (showChartDialog) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xAA000000)),
+                contentAlignment = Alignment.Center
+            ) {
+                Card(
+                    modifier = Modifier.width(360.dp).padding(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF161B26))
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("График экосистемы", color = Color.Yellow, fontSize = 16.sp)
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = showMetricCells, onCheckedChange = { showMetricCells = it })
+                                Text("Клетки", color = Color.Green, fontSize = 11.sp)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = showMetricPred, onCheckedChange = { showMetricPred = it })
+                                Text("Хищники", color = Color.Red, fontSize = 11.sp)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = showMetricVir, onCheckedChange = { showMetricVir = it })
+                                Text("Вирусы", color = Color.Cyan, fontSize = 11.sp)
+                            }
+                        }
+
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(180.dp)
+                                .background(Color(0xFF090C12), RoundedCornerShape(6.dp))
+                                .padding(8.dp)
+                        ) {
+                            val history = chartHistory.value
+                            if (history.size < 2) return@Canvas
+
+                            var maxVal = 10f
+                            for (pt in history) {
+                                if (showMetricCells) maxVal = max(maxVal, pt[0])
+                                if (showMetricPred) maxVal = max(maxVal, pt[1])
+                                if (showMetricVir) maxVal = max(maxVal, pt[2])
+                            }
+
+                            val stepX = size.width / (history.size - 1).coerceAtLeast(1)
+
+                            fun drawLineMetric(metricIdx: Int, color: Color) {
+                                var prevX = 0f
+                                var prevY = size.height
+                                history.forEachIndexed { i, pt ->
+                                    val x = i * stepX
+                                    val y = size.height - (pt[metricIdx] / maxVal) * size.height
+                                    if (i > 0) {
+                                        drawLine(color, Offset(prevX, prevY), Offset(x, y), strokeWidth = 2f)
+                                    }
+                                    prevX = x
+                                    prevY = y
+                                }
+                            }
+
+                            if (showMetricCells) drawLineMetric(0, Color.Green)
+                            if (showMetricPred) drawLineMetric(1, Color.Red)
+                            if (showMetricVir) drawLineMetric(2, Color.Cyan)
+                        }
+
+                        Button(
+                            onClick = { showChartDialog = false },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Закрыть")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Диалоги сохранения
         if (showSaveDialog) {
             AlertDialog(
                 onDismissRequest = { showSaveDialog = false },
@@ -1042,7 +1211,6 @@ fun SimulationScreen(
             )
         }
 
-        // Диалог сохранения мира
         if (showSaveWorldDialog) {
             AlertDialog(
                 onDismissRequest = { showSaveWorldDialog = false },
@@ -1071,7 +1239,6 @@ fun SimulationScreen(
             )
         }
 
-        // Конструктор организмов
         if (showOrgEditor) {
             OrganismEditorOverlay(
                 onClose = { showOrgEditor = false },
@@ -1084,7 +1251,6 @@ fun SimulationScreen(
             )
         }
 
-        // Диалог настроек графики
         if (showGraphicsDialog) {
             Box(
                 modifier = Modifier
@@ -1170,16 +1336,16 @@ fun OrganismEditorOverlay(
     val context = LocalContext.current
     var orgName by remember { mutableStateOf("MyCreature") }
 
-    // 0 = Добавить, 1 = Связать, 2 = Настроить, 3 = Удалить
+    // 0 = Добавить, 1 = Связать, 2 = Настроить, 3 = Удалить, 4 = Переместить
     var editorTool by remember { mutableStateOf(0) }
-    var bondType by remember { mutableStateOf(0) } // 0 = Кость, 1 = Мышца
+    var bondType by remember { mutableStateOf(0) }
 
     val builtInTemplates = remember {
         listOf(
-            CellTemplate("Метаб.", 0, 13f, 0.2f, 0.8f, 0.1f, 0.25f, 0.85f, 0.35f),
-            CellTemplate("Жгутик", 1, 13f, 0.2f, 0.1f, 0.05f, 0.85f, 0.80f, 0.25f),
-            CellTemplate("Сенсор", 2, 13f, 0.2f, 0.2f, 0.05f, 0.35f, 0.75f, 0.95f),
-            CellTemplate("Хищник", 3, 14f, 0.3f, 0.05f, 0.05f, 0.95f, 0.22f, 0.28f)
+            CellTemplate("Метаб.", 0, 13f, 0.2f, 0.8f, 0.1f, 0.0f, 0.0f, true, 0.25f, 0.85f, 0.35f),
+            CellTemplate("Жгутик", 1, 13f, 0.2f, 0.1f, 0.05f, 0.0f, 0.0f, true, 0.85f, 0.80f, 0.25f),
+            CellTemplate("Сенсор", 2, 13f, 0.2f, 0.2f, 0.05f, 0.0f, 0.0f, true, 0.35f, 0.75f, 0.95f),
+            CellTemplate("Хищник", 3, 14f, 0.3f, 0.05f, 0.05f, 0.0f, 0.0f, true, 0.95f, 0.22f, 0.28f)
         )
     }
     var customTemplates by remember { mutableStateOf(loadCellTemplates(context)) }
@@ -1189,12 +1355,21 @@ fun OrganismEditorOverlay(
     val bones = remember { mutableStateListOf<EditorBone>() }
     var nextCellId by remember { mutableStateOf(1) }
 
+    // Undo / Redo стеки
+    val undoStack = remember { mutableStateListOf<Pair<List<EditorCell>, List<EditorBone>>>() }
+    val redoStack = remember { mutableStateListOf<Pair<List<EditorCell>, List<EditorBone>>>() }
+
+    fun recordHistory() {
+        undoStack.add(cells.map { it.copy() } to bones.map { it.copy() })
+        redoStack.clear()
+    }
+
     var linkSourceIdx by remember { mutableStateOf(-1) }
     var selectedCellIdx by remember { mutableStateOf(-1) }
+    var draggingCellIdx by remember { mutableStateOf(-1) }
     var showSaveCellDialog by remember { mutableStateOf(false) }
     var cellTemplateName by remember { mutableStateOf("CustomCell") }
 
-    // Для пересчёта координат при изменении свойств клетки
     var uiVersion by remember { mutableStateOf(0) }
 
     Box(
@@ -1204,17 +1379,17 @@ fun OrganismEditorOverlay(
             .padding(10.dp)
     ) {
         Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            // Верхняя панель редактора
+            // Верхняя панель
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Конструктор существа", color = Color.Cyan, fontSize = 16.sp)
+                Text("Конструктор существа", color = Color.Cyan, fontSize = 15.sp)
                 OutlinedTextField(
                     value = orgName,
                     onValueChange = { orgName = it },
-                    modifier = Modifier.weight(1f).height(48.dp),
+                    modifier = Modifier.weight(1f).height(46.dp),
                     singleLine = true
                 )
                 Button(
@@ -1222,19 +1397,22 @@ fun OrganismEditorOverlay(
                         if (cells.isNotEmpty()) {
                             val cx = cells.map { it.x }.average().toFloat()
                             val cy = cells.map { it.y }.average().toFloat()
-                            val cellProps = FloatArray(cells.size * 10)
+                            val cellProps = FloatArray(cells.size * 13)
                             cells.forEachIndexed { i, c ->
-                                val off = i * 10
+                                val off = i * 13
                                 cellProps[off + 0] = (c.x - cx) * 0.5f
                                 cellProps[off + 1] = -(c.y - cy) * 0.5f
                                 cellProps[off + 2] = c.radius
                                 cellProps[off + 3] = c.hardness
                                 cellProps[off + 4] = c.photoRatio
                                 cellProps[off + 5] = c.toxinLevel
-                                cellProps[off + 6] = c.r
-                                cellProps[off + 7] = c.g
-                                cellProps[off + 8] = c.b
-                                cellProps[off + 9] = c.spec.toFloat()
+                                cellProps[off + 6] = c.mutationMod
+                                cellProps[off + 7] = c.divisionAngle
+                                cellProps[off + 8] = if (c.detachChild) 1.0f else 0.0f
+                                cellProps[off + 9] = c.r
+                                cellProps[off + 10] = c.g
+                                cellProps[off + 11] = c.b
+                                cellProps[off + 12] = c.spec.toFloat()
                             }
                             val boneProps = IntArray(bones.size * 3)
                             bones.forEachIndexed { i, b ->
@@ -1248,20 +1426,20 @@ fun OrganismEditorOverlay(
                     },
                     enabled = cells.isNotEmpty()
                 ) {
-                    Text("Сохранить", fontSize = 12.sp)
+                    Text("Сохранить", fontSize = 11.sp)
                 }
                 TextButton(onClick = onClose) {
-                    Text("Закрыть", color = Color.Red, fontSize = 12.sp)
+                    Text("✕", color = Color.Red, fontSize = 15.sp)
                 }
             }
 
-            // Панель инструментов и шаблонов клеток
+            // Инструменты и Undo/Redo
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                listOf(0 to "+ Клетка", 1 to "Связь", 2 to "Настройка", 3 to "Удалить").forEach { (id, lbl) ->
+                listOf(0 to "+ Клетка", 1 to "Связь", 2 to "Настройка", 3 to "Удалить", 4 to "Передвинуть").forEach { (id, lbl) ->
                     Button(
                         onClick = { editorTool = id; linkSourceIdx = -1 },
                         colors = ButtonDefaults.buttonColors(
@@ -1279,11 +1457,43 @@ fun OrganismEditorOverlay(
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     modifier = Modifier.height(30.dp)
                 ) {
-                    Text(if (bondType == 0) "Связка: Кость" else "Связка: Мышца", fontSize = 11.sp)
+                    Text(if (bondType == 0) "Кость" else "Мышца", fontSize = 11.sp)
+                }
+                Button(
+                    onClick = {
+                        if (undoStack.isNotEmpty()) {
+                            redoStack.add(cells.map { it.copy() } to bones.map { it.copy() })
+                            val prev = undoStack.removeAt(undoStack.size - 1)
+                            cells.clear(); cells.addAll(prev.first)
+                            bones.clear(); bones.addAll(prev.second)
+                            uiVersion++
+                        }
+                    },
+                    enabled = undoStack.isNotEmpty(),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.height(30.dp)
+                ) {
+                    Text("↺ Отмена", fontSize = 11.sp)
+                }
+                Button(
+                    onClick = {
+                        if (redoStack.isNotEmpty()) {
+                            undoStack.add(cells.map { it.copy() } to bones.map { it.copy() })
+                            val next = redoStack.removeAt(redoStack.size - 1)
+                            cells.clear(); cells.addAll(next.first)
+                            bones.clear(); bones.addAll(next.second)
+                            uiVersion++
+                        }
+                    },
+                    enabled = redoStack.isNotEmpty(),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.height(30.dp)
+                ) {
+                    Text("↻ Повтор", fontSize = 11.sp)
                 }
             }
 
-            // Палитра клеток (встроенные + сохранённые пользователем)
+            // Палитра клеток
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1328,9 +1538,8 @@ fun OrganismEditorOverlay(
                 }
             }
 
-            // Рабочая область + панель настройки клетки
+            // Рабочая область
             Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                // Холст редактора
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -1339,7 +1548,7 @@ fun OrganismEditorOverlay(
                         .border(1.dp, Color.DarkGray, RoundedCornerShape(8.dp))
                 ) {
                     val v = uiVersion
-                    Canvas(
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .pointerInput(editorTool, bondType, activeTemplate) {
@@ -1351,6 +1560,7 @@ fun OrganismEditorOverlay(
                                     when (editorTool) {
                                         0 -> { // Добавить клетку
                                             if (hitIdx == -1) {
+                                                recordHistory()
                                                 cells.add(
                                                     EditorCell(
                                                         id = nextCellId++,
@@ -1361,6 +1571,9 @@ fun OrganismEditorOverlay(
                                                         hardness = activeTemplate.hardness,
                                                         photoRatio = activeTemplate.photoRatio,
                                                         toxinLevel = activeTemplate.toxinLevel,
+                                                        mutationMod = activeTemplate.mutationMod,
+                                                        divisionAngle = activeTemplate.divisionAngle,
+                                                        detachChild = activeTemplate.detachChild,
                                                         r = activeTemplate.r,
                                                         g = activeTemplate.g,
                                                         b = activeTemplate.b
@@ -1374,6 +1587,7 @@ fun OrganismEditorOverlay(
                                                 if (linkSourceIdx == -1) {
                                                     linkSourceIdx = hitIdx
                                                 } else if (linkSourceIdx != hitIdx) {
+                                                    recordHistory()
                                                     val existing = bones.indexOfFirst {
                                                         (it.idxA == linkSourceIdx && it.idxB == hitIdx) ||
                                                         (it.idxB == linkSourceIdx && it.idxA == hitIdx)
@@ -1389,11 +1603,12 @@ fun OrganismEditorOverlay(
                                                 }
                                             }
                                         }
-                                        2 -> { // Настройка существующей клетки
+                                        2 -> { // Настройка
                                             selectedCellIdx = hitIdx
                                         }
-                                        3 -> { // Удалить клетку
+                                        3 -> { // Удалить
                                             if (hitIdx != -1) {
+                                                recordHistory()
                                                 bones.removeAll { it.idxA == hitIdx || it.idxB == hitIdx }
                                                 for (i in bones.indices) {
                                                     val b = bones[i]
@@ -1414,57 +1629,64 @@ fun OrganismEditorOverlay(
                                 }
                             }
                     ) {
-                        @Suppress("UNUSED_EXPRESSION") v
-                        bones.forEach { b ->
-                            if (b.idxA in cells.indices && b.idxB in cells.indices) {
-                                val cA = cells[b.idxA]
-                                val cB = cells[b.idxB]
-                                drawLine(
-                                    color = if (b.type == 0) Color(0xFF99EEFF) else Color(0xFFFF9944),
-                                    start = Offset(cA.x, cA.y),
-                                    end = Offset(cB.x, cB.y),
-                                    strokeWidth = 5f
-                                )
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            @Suppress("UNUSED_EXPRESSION") v
+                            bones.forEach { b ->
+                                if (b.idxA in cells.indices && b.idxB in cells.indices) {
+                                    val cA = cells[b.idxA]
+                                    val cB = cells[b.idxB]
+                                    drawLine(
+                                        color = if (b.type == 0) Color(0xFF99EEFF) else Color(0xFFFF9944),
+                                        start = Offset(cA.x, cA.y),
+                                        end = Offset(cB.x, cB.y),
+                                        strokeWidth = 5f
+                                    )
+                                }
                             }
-                        }
 
-                        cells.forEachIndexed { idx, c ->
-                            val drawR = c.radius * 2.0f
-                            drawCircle(
-                                color = Color(c.r, c.g, c.b),
-                                radius = drawR,
-                                center = Offset(c.x, c.y)
-                            )
-                            if (idx == selectedCellIdx || idx == linkSourceIdx) {
+                            cells.forEachIndexed { idx, c ->
+                                val drawR = c.radius * 2.0f
                                 drawCircle(
-                                    color = if (idx == linkSourceIdx) Color.Cyan else Color.Yellow,
-                                    radius = drawR + 4f,
-                                    center = Offset(c.x, c.y),
-                                    style = Stroke(width = 3f)
+                                    color = Color(c.r, c.g, c.b),
+                                    radius = drawR,
+                                    center = Offset(c.x, c.y)
                                 )
+                                // Отрисовка направления деления (стрелочка)
+                                val arrowX = c.x + cos(c.divisionAngle) * (drawR + 6f)
+                                val arrowY = c.y + sin(c.divisionAngle) * (drawR + 6f)
+                                drawLine(Color.Yellow, Offset(c.x, c.y), Offset(arrowX, arrowY), strokeWidth = 2.5f)
+
+                                if (idx == selectedCellIdx || idx == linkSourceIdx) {
+                                    drawCircle(
+                                        color = if (idx == linkSourceIdx) Color.Cyan else Color.Yellow,
+                                        radius = drawR + 4f,
+                                        center = Offset(c.x, c.y),
+                                        style = Stroke(width = 3f)
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
-                // Правая панель настройки выбранной клетки в редакторе
+                // Панель настройки выбранной клетки
                 if (selectedCellIdx in cells.indices) {
                     val cell = cells[selectedCellIdx]
                     Column(
                         modifier = Modifier
-                            .width(220.dp)
+                            .width(225.dp)
                             .fillMaxHeight()
                             .background(Color(0xFF171B26), RoundedCornerShape(8.dp))
                             .padding(8.dp)
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text("Настройка клетки #${cell.id}", color = Color.Yellow, fontSize = 13.sp)
-                        Text("Тип: ${specLabel(cell.spec)}", color = Color.Cyan, fontSize = 11.sp)
+                        Text("Клетка #${cell.id}", color = Color.Yellow, fontSize = 13.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             listOf(0 to "Мет", 1 to "Жг", 2 to "Сен", 3 to "Хищ").forEach { (sp, nm) ->
                                 Button(
                                     onClick = {
+                                        recordHistory()
                                         cell.spec = sp
                                         when (sp) {
                                             1 -> { cell.r = 0.85f; cell.g = 0.80f; cell.b = 0.25f; cell.photoRatio = 0.1f }
@@ -1505,12 +1727,19 @@ fun OrganismEditorOverlay(
                             uiVersion++
                         }, valueRange = 0.05f..0.95f)
 
-                        if (cell.spec == 0) {
-                            Text("Фотосинтез: ${(cell.photoRatio * 100).toInt()}%", color = Color.Green, fontSize = 11.sp)
-                        }
-
                         Text("Токсин: ${(cell.toxinLevel * 100).toInt()}%", color = Color.LightGray, fontSize = 11.sp)
                         Slider(value = cell.toxinLevel, onValueChange = { cell.toxinLevel = it; uiVersion++ }, valueRange = 0f..1f)
+
+                        Text("Мутаб.: ${(cell.mutationMod * 100).toInt()}%", color = Color.Magenta, fontSize = 11.sp)
+                        Slider(value = cell.mutationMod, onValueChange = { cell.mutationMod = it; uiVersion++ }, valueRange = -0.5f..0.5f)
+
+                        Text("Угол деления: ${(cell.divisionAngle * (180f / Math.PI)).toInt()}°", color = Color.Cyan, fontSize = 11.sp)
+                        Slider(value = cell.divisionAngle, onValueChange = { cell.divisionAngle = it; uiVersion++ }, valueRange = -3.1416f..3.1416f)
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = cell.detachChild, onCheckedChange = { cell.detachChild = it; uiVersion++ })
+                            Text("Отпочковывать", color = Color.White, fontSize = 11.sp)
+                        }
 
                         Button(
                             onClick = {
@@ -1544,7 +1773,8 @@ fun OrganismEditorOverlay(
                 Button(onClick = {
                     val tpl = CellTemplate(
                         cellTemplateName.ifBlank { "CustomCell" },
-                        c.spec, c.radius, c.hardness, c.photoRatio, c.toxinLevel, c.r, c.g, c.b
+                        c.spec, c.radius, c.hardness, c.photoRatio, c.toxinLevel,
+                        c.mutationMod, c.divisionAngle, c.detachChild, c.r, c.g, c.b
                     )
                     customTemplates = customTemplates + tpl
                     saveCellTemplates(context, customTemplates)
