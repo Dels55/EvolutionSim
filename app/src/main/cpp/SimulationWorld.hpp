@@ -124,6 +124,11 @@ struct Cell {
     float photoRatio = 0.5f;
     float absorbRatio = 0.5f;
     float toxinLevel = 0.0f;
+    float mutationMod = 0.0f; // от -0.5 до +0.5 к шансу мутации
+
+    // Направление деления / отпочкования (в радианах относительно тела)
+    float divisionAngle = 0.0f;
+    bool detachChild = true;
 
     float viralLoad = 0.0f;
 
@@ -172,7 +177,7 @@ struct WorldStructure {
     float mass = 20.0f;
     float invMass = 0.0f;
     float radPower = 1.0f;
-    float halfLife = 0.0f; // <= 0.0f -> вечное излучение
+    float halfLife = 0.0f;
     float age = 0.0f;
 };
 
@@ -183,6 +188,9 @@ struct SavedCellBlueprint {
     float hardness;
     float photoRatio;
     float toxinLevel;
+    float mutationMod;
+    float divisionAngle;
+    bool detachChild;
     float r, g, b;
     int32_t spec;
     CellBrain brain;
@@ -216,6 +224,12 @@ struct WorldConfig {
     float lightIntensity = 1.0f;
     float lightDiffusion = 0.35f;
     float lightAngleDeg = 270.0f;
+
+    // Климатический цикл
+    bool enableClimateCycle = false;
+    float climateMinTemp = 10.0f;
+    float climateMaxTemp = 45.0f;
+    float climatePeriodSec = 120.0f;
 };
 
 struct SubstanceGrid {
@@ -277,6 +291,7 @@ public:
     void init(const WorldConfig& config);
     void update(float fixedDeltaTime);
     void setLightParams(float intensity, float diffusion, float angleDeg);
+    void setClimateParams(bool enabled, float minT, float maxT, float period);
     void spawnCollisionTest();
     void seedRandomPopulation(int count);
 
@@ -301,22 +316,21 @@ public:
     const WorldConfig& getConfig() const { return m_config; }
     const SubstanceGrid& getGrid() const { return m_grid; }
     uint64_t getCurrentTick() const { return m_tickCounter; }
+    float getGlobalTime() const { return m_globalTime; }
 
     int32_t spawnCell(float x, float y, float radius, float hardness,
                       float vx, float vy, float r, float g, float b, int32_t orgId,
                       CellSpecialization spec = CellSpecialization::METABOLIC_ARMORED);
     int32_t spawnBone(int32_t cellA, int32_t cellB, BoneType type, float stiffness);
     void destroyCell(int32_t cellIdx);
-    int32_t divideCell(int32_t parentIdx, bool attachWithBone);
+    int32_t divideCell(int32_t parentIdx);
     void spawnVirus(float x, float y, float vx, float vy, const float* geneSnippet);
     void triggerOutbreak();
 
-    // Кисти Создателя
     void applyBrush(int32_t toolId, float x, float y, float radius, float amount,
                     int32_t channelIdx, float mass, float radPower, float halfLife);
     int32_t spawnStructure(StructureType type, float x, float y, float radius, float mass, float radPower, float halfLife);
 
-    // Каталог организмов и конструктор
     int32_t saveOrganismFromCell(int32_t cellId, const char* name);
     int32_t registerCustomOrganism(const char* name, const float* cellProps, int32_t cellCount,
                                    const int32_t* boneProps, int32_t boneCount);
@@ -325,7 +339,6 @@ public:
     int32_t getSavedOrganismsCount() const { return static_cast<int32_t>(m_savedOrganisms.size()); }
     const std::vector<SavedOrganism>& getSavedOrganisms() const { return m_savedOrganisms; }
 
-    // Сохранение и загрузка мира
     bool saveToFile(const char* path) const;
     bool loadFromFile(const char* path);
 
@@ -336,6 +349,7 @@ private:
     WorldConfig m_config;
     SubstanceGrid m_grid;
     uint64_t m_tickCounter = 0;
+    float m_globalTime = 0.0f;
     std::mt19937 m_rng{42};
     int32_t m_selectedCellId = -1;
 
